@@ -19,7 +19,6 @@ data class PlotLayout(
     private val slotIndex = slots.associateBy { it.x to it.y }
     fun getSlot(x: Int, y: Int) = slotIndex[x to y]
 
-    /** the first step's layout is this plot itself; later steps own their layouts */
     var flow: PlotFlow? = null
 
     val steps: List<FlowStep> get() = flow?.steps ?: listOf(FlowStep(null, this, emptyList(), StepPolicies()))
