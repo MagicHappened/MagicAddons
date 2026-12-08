@@ -3,7 +3,7 @@ package org.magic.mixins;
 import org.magic.magicaddons.util.ErrorReporter;
 import net.minecraft.client.KeyboardHandler;
 import net.minecraft.client.input.KeyEvent;
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 import org.magic.magicaddons.commands.debug.CropCollector;
 import org.magic.magicaddons.ui.screens.CollectScreen;
 import org.magic.magicaddons.util.compat.McCompat;
@@ -17,8 +17,8 @@ public class KeyboardHandlerMixin {
 
     @Inject(method = "keyPress", at = @At("HEAD"), cancellable = true)
     private void magicaddons$openCollectChecklist(long window, int action, KeyEvent event, CallbackInfo ci) {
-        if (action != GLFW.GLFW_PRESS) return;
-        if (event.key() != GLFW.GLFW_KEY_G) return;
+        if (action != InputConstants.PRESS) return;
+        if (event.key() != InputConstants.KEY_G) return;
 
         if (McCompat.INSTANCE.currentScreen() != null) return;
         try {

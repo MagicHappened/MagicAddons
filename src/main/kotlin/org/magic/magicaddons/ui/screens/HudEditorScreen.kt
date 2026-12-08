@@ -2,15 +2,14 @@ package org.magic.magicaddons.ui.screens
 
 import org.magic.magicaddons.util.ScreenUtil.modText
 import com.mojang.blaze3d.platform.InputConstants
-import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
-import org.lwjgl.glfw.GLFW
 import org.magic.magicaddons.Common
 import org.magic.magicaddons.ui.OverlayContext
 import org.magic.magicaddons.ui.OverlayRenderable
+import org.magic.magicaddons.util.compat.McCompat
 import org.magic.magicaddons.ui.hud.AnchorState
 import org.magic.magicaddons.ui.hud.ElementState
 import org.magic.magicaddons.ui.hud.GroupState
@@ -842,7 +841,7 @@ class HudEditorScreen : MagicAddonsScreen(Component.literal("HUD Editor"), "the 
     }
 
     override fun onKeyPressed(event: KeyEvent): Boolean {
-        if (event.key() == GLFW.GLFW_KEY_ESCAPE) {
+        if (event.key() == InputConstants.KEY_ESCAPE) {
             if (tieSourceId != null) {
                 tieSourceId = null
                 return true
@@ -854,10 +853,10 @@ class HudEditorScreen : MagicAddonsScreen(Component.literal("HUD Editor"), "the 
         }
         if (overlays.isEmpty() && selectedId != null) {
             val step = when (event.key()) {
-                GLFW.GLFW_KEY_LEFT -> -1 to 0
-                GLFW.GLFW_KEY_RIGHT -> 1 to 0
-                GLFW.GLFW_KEY_UP -> 0 to -1
-                GLFW.GLFW_KEY_DOWN -> 0 to 1
+                InputConstants.KEY_LEFT -> -1 to 0
+                InputConstants.KEY_RIGHT -> 1 to 0
+                InputConstants.KEY_UP -> 0 to -1
+                InputConstants.KEY_DOWN -> 0 to 1
                 else -> null
             }
             if (step != null) {
@@ -866,7 +865,7 @@ class HudEditorScreen : MagicAddonsScreen(Component.literal("HUD Editor"), "the 
                 return true
             }
         }
-        if (event.key() == GLFW.GLFW_KEY_R && overlays.isEmpty()) {
+        if (event.key() == InputConstants.KEY_R && overlays.isEmpty()) {
             hoveredPart()?.let {
                 resetElement(it.element.id)
                 HudLayoutFile.save()
@@ -881,13 +880,11 @@ class HudEditorScreen : MagicAddonsScreen(Component.literal("HUD Editor"), "the 
     }
 
     private fun controlDown(): Boolean {
-        val window = Minecraft.getInstance().window
-        return InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_CONTROL) || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_CONTROL)
+        return McCompat.isKeyDown(InputConstants.KEY_LCONTROL) || McCompat.isKeyDown(InputConstants.KEY_RCONTROL)
     }
 
     private fun shiftDown(): Boolean {
-        val window = Minecraft.getInstance().window
-        return InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_SHIFT) || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_SHIFT)
+        return McCompat.isKeyDown(InputConstants.KEY_LSHIFT) || McCompat.isKeyDown(InputConstants.KEY_RSHIFT)
     }
 
     private companion object {

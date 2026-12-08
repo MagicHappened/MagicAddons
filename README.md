@@ -1,7 +1,7 @@
 # MagicAddons
 
 MagicAddons is a Fabric mod for Hypixel SkyBlock, currently has a lot of greenhouse features, with some other ones. 
-It supports Minecraft 26.1.2 and 26.2, and will update as Hypixel updates to newer versions.
+It supports Minecraft 26.2 and 26.3, and will update as Hypixel updates to newer versions.
 
 ## Greenhouse
 

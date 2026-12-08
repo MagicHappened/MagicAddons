@@ -128,7 +128,11 @@ public class ClientPacketListenerMixin {
 
     @Inject(method = "handleEntityPositionSync", at = @At("TAIL"))
     private void onEntityPositionSync(ClientboundEntityPositionSyncPacket packet, CallbackInfo ci) {
+        //? if >=26.3 {
+        /*GreenhouseData.INSTANCE.noteStandChanged(packet.id(), packet.hasPosition() ? packet.position().endPosition() : null);
+        *///?} else {
         GreenhouseData.INSTANCE.noteStandChanged(packet.id(), packet.values().position());
+        //?}
     }
 
     @Inject(method = "handleTeleportEntity", at = @At("TAIL"))

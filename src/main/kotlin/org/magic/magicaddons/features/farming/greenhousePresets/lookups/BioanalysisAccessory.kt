@@ -3,7 +3,7 @@ package org.magic.magicaddons.features.farming.greenhousePresets.lookups
 import net.minecraft.client.Minecraft
 import net.minecraft.world.item.ItemStack
 import org.magic.magicaddons.features.farming.greenhousePresets.greenhousesState.GreenhouseData
-import tech.thatgravyboat.skyblockapi.api.profile.items.accessory.AccessoryBagAPI
+import tech.thatgravyboat.skyblockapi.api.profile.maxwell.MaxwellAPI
 import tech.thatgravyboat.skyblockapi.api.remote.api.SkyBlockId.Companion.getSkyBlockId
 import tech.thatgravyboat.skyblockapi.utils.extentions.getLore
 
@@ -19,7 +19,7 @@ object BioanalysisAccessory {
         val inventoryItems = Minecraft.getInstance().player?.inventory?.let { inventory ->
             (0 until inventory.containerSize).map { inventory.getItem(it) }
         }.orEmpty()
-        val accessoryBagItems = AccessoryBagAPI.getItems().map { it.item }
+        val accessoryBagItems = MaxwellAPI.accessories
 
         val seenMutationPercent = (accessoryBagItems + inventoryItems)
             .filter { it.getSkyBlockId()?.id?.startsWith(BIOANALYSIS_ID_PREFIX) == true }

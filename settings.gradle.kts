@@ -9,22 +9,19 @@ pluginManagement {
         gradlePluginPortal()
     }
     plugins {
-        kotlin("jvm") version "2.4.10"
+        kotlin("jvm") version "2.5.0"
     }
 }
 
 plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
-    id("dev.kikugie.stonecutter") version "0.9.8"
+    id("dev.kikugie.stonecutter") version "0.10.1"
 }
 
-// one source tree, built once per Minecraft version. The tree is stored in the shape 26.1.2 wants,
-// which is what vcsVersion says: everything 26.2 needs sits behind a comment in git and is
-// uncommented on the way into that version's build
 stonecutter {
     create(rootProject) {
-        versions("26.1.2", "26.2")
-        vcsVersion = "26.1.2"
+        versions("26.2", "26.3")
+        vcsVersion = "26.2"
     }
 }
 

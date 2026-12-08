@@ -1,6 +1,6 @@
 plugins {
     kotlin("jvm") version "2.4.10"
-    id("net.fabricmc.fabric-loom") version "1.17-SNAPSHOT"
+    id("net.fabricmc.fabric-loom") version "1.19.7"
     id("maven-publish")
 }
 
@@ -14,8 +14,8 @@ fun localBetaId(): String? {
     return if (git("status", "--porcelain") == null) hash else "$hash-dirty"
 }
 
-// the jar says which Minecraft it is for, and a beta build says which commit it came from:
-// magicaddons-1.2.1+26.1.2.jar, magicaddons-1.2.1+26.1.2.beta.c1e57d1.jar
+// the jar for which Minecraft it is for, beta suffix with the commit hash:
+// magicaddons-1.2.1+26.2.jar, magicaddons-1.2.1+26.2.beta.c1e57d1.jar
 val buildId: String? = (findProperty("build_id") as String?)?.takeIf { it.isNotBlank() } ?: localBetaId()
 
 version = buildString {
@@ -127,7 +127,6 @@ kotlin {
     jvmToolchain(targetJavaVersion)
 }
 
-// hooks live outside the repository, so a fresh clone has none until this runs
 val installGitHooks by tasks.registering(Exec::class) {
     description = "Points git at the hooks committed under scripts/githooks."
     commandLine("git", "config", "core.hooksPath", "scripts/githooks")

@@ -1,10 +1,10 @@
 package org.magic.magicaddons.ui.widgets.config
 
+import com.mojang.blaze3d.platform.InputConstants
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.input.CharacterEvent
 import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.input.MouseButtonEvent
-import org.lwjgl.glfw.GLFW
 import org.magic.magicaddons.Common
 import org.magic.magicaddons.data.config.IntSetting
 import org.magic.magicaddons.ui.OverlayContext
@@ -126,7 +126,7 @@ class IntSettingWidget(
         valueBox.charTyped(event) || super.charTyped(event)
 
     override fun keyPressed(event: KeyEvent): Boolean {
-        if (valueBox.isFocused && (event.key() == GLFW.GLFW_KEY_ENTER || event.key() == GLFW.GLFW_KEY_KP_ENTER)) {
+        if (valueBox.isFocused && (event.key() == InputConstants.KEY_RETURN || event.key() == InputConstants.KEY_NUMPADENTER)) {
             commitTypedValue()
             return true
         }

@@ -6,11 +6,7 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.navigation.ScreenRectangle
 import net.minecraft.client.gui.render.pip.PictureInPictureRenderer
 import net.minecraft.util.LightCoordsUtil
-//? if >=26.2 {
-/*import net.minecraft.client.renderer.SubmitNodeCollector
-*///?} else {
-import net.minecraft.client.renderer.MultiBufferSource
-//?}
+import net.minecraft.client.renderer.SubmitNodeCollector
 import net.minecraft.client.renderer.item.TrackingItemStackRenderState
 import net.minecraft.client.renderer.state.gui.pip.PictureInPictureRenderState
 import net.minecraft.client.renderer.texture.OverlayTexture
@@ -38,13 +34,7 @@ data class ItemIconRenderState(
         ScreenRectangle(bX0, bY0, bX1 - bX0, bY1 - bY0).transformMaxBounds(matrix)
 }
 
-//? if >=26.2 {
-/*class ItemIconRenderer : PictureInPictureRenderer<ItemIconRenderState>() {
-*///?} else {
-class ItemIconRenderer(
-    bufferSource: MultiBufferSource.BufferSource
-) : PictureInPictureRenderer<ItemIconRenderState>(bufferSource) {
-//?}
+class ItemIconRenderer : PictureInPictureRenderer<ItemIconRenderState>() {
 
     override fun getRenderStateClass(): Class<ItemIconRenderState> = ItemIconRenderState::class.java
 
@@ -62,27 +52,13 @@ class ItemIconRenderer(
 
     override fun getTranslateY(height: Int, guiScale: Int): Float = height / 2f
 
-    //? if >=26.2 {
-    /*override fun renderToTexture(
+    override fun renderToTexture(
         state: ItemIconRenderState,
         poseStack: PoseStack,
         collector: SubmitNodeCollector
     ) {
         val lighting = Minecraft.getInstance().gameRenderer.lighting()
         lighting.setupFor(if (state.item.usesBlockLight()) Lighting.Entry.ITEMS_3D else Lighting.Entry.ITEMS_FLAT)
-    *///?} else {
-    override fun renderToTexture(
-        state: ItemIconRenderState,
-        poseStack: PoseStack
-    ) {
-        val gameRenderer = Minecraft.getInstance().gameRenderer
-        gameRenderer.lighting.setupFor(if (state.item.usesBlockLight()) Lighting.Entry.ITEMS_3D else Lighting.Entry.ITEMS_FLAT)
-
-        // 26.1.2's gui hands out no collector here, so the item goes through the game's own submit
-        // node storage, as vanilla's oversized items do
-        val features = gameRenderer.featureRenderDispatcher
-        val collector = features.submitNodeStorage
-    //?}
 
         // the gui's y runs down, so the item is flipped the way vanilla flips its oversized items
         poseStack.scale(1f, -1f, -1f)
@@ -92,8 +68,5 @@ class ItemIconRenderer(
         drawnSize = state.scale()
         drawnMatrix = Matrix3x2f(state.pose())
 
-        //? if <26.2 {
-        features.renderAllFeatures()
-        //?}
     }
 }

@@ -35,13 +35,8 @@ class MagicAddons : ClientModInitializer {
         ScreenUtil.register()
 
         // the gui only draws picture-in-picture states it was handed a renderer for at startup
-        //? if >=26.2 {
-        /*PictureInPictureRendererRegistry.register { CropPreviewRenderer() }
+        PictureInPictureRendererRegistry.register { CropPreviewRenderer() }
         PictureInPictureRendererRegistry.register { ItemIconRenderer() }
-        *///?} else {
-        PictureInPictureRendererRegistry.register { CropPreviewRenderer(it.bufferSource()) }
-        PictureInPictureRendererRegistry.register { ItemIconRenderer(it.bufferSource()) }
-        //?}
         MainCommand
         GreenhouseKey
         HudEditorKey

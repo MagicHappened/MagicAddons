@@ -1,34 +1,32 @@
 package org.magic.mixins;
 
 import org.magic.magicaddons.util.ErrorReporter;
+//? if <26.3 {
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.framegraph.FrameGraphBuilder;
-import com.mojang.blaze3d.pipeline.RenderTarget;
-import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
+//?}
 import com.mojang.blaze3d.vertex.PoseStack;
-import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.SubmitNodeCollector;
+//? if <26.3 {
 import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
-import net.minecraft.client.renderer.culling.Frustum;
+//?}
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
-//? if >=26.2 {
-/*import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
-*///?}
-import net.minecraft.client.renderer.state.level.CameraRenderState;
+//? if <26.3 {
+import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
+//?}
 import net.minecraft.client.renderer.state.level.LevelRenderState;
+//? if <26.3 {
 import net.minecraft.util.profiling.ProfilerFiller;
+//?}
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
-import org.joml.Matrix4fc;
-import org.joml.Vector4f;
-import org.jspecify.annotations.Nullable;
 import org.magic.magicaddons.commands.debug.CropCollector;
 import org.magic.magicaddons.features.farming.greenhousePresets.render.LayoutRenderState;
 import org.magic.magicaddons.features.farming.greenhousePresets.shrunkPlants.ShorterCaneCrops;
@@ -56,30 +54,20 @@ public abstract class LevelRendererMixin {
     @Final
     private EntityRenderDispatcher entityRenderDispatcher;
 
-    //? if <26.2 {
-    @Shadow
-    public abstract void initOutline();
 
-    @Shadow
-    private @Nullable RenderTarget entityOutlineTarget;
-    //?}
+    //? if >=26.3 {
+    /*@Shadow
+    @Final
+    private LevelRenderState levelRenderState;
 
-    //? if >=26.2 {
-    /*@Inject(method = "addMainPass", at = @At("HEAD"))
-    private void enableGlow(FrameGraphBuilder frame, FeatureRenderDispatcher.PreparedFrame featureFrame, GpuBufferSlice terrainFog, LevelRenderState levelRenderState, ProfilerFiller profiler, ChunkSectionsToRender chunkSectionsToRender, CallbackInfo ci) {
-        levelRenderState.shouldShowEntityOutlines = true;
+    @Inject(method = "render", at = @At("HEAD"))
+    private void enableGlow(CallbackInfo ci) {
+        this.levelRenderState.shouldShowEntityOutlines = true;
     }
     *///?} else {
     @Inject(method = "addMainPass", at = @At("HEAD"))
-    private void enableGlow(FrameGraphBuilder frame, Frustum frustum, Matrix4fc modelViewMatrix, GpuBufferSlice terrainFog, boolean renderOutline, LevelRenderState levelRenderState, DeltaTracker deltaTracker, ProfilerFiller profiler, ChunkSectionsToRender chunkSectionsToRender, CallbackInfo ci) {
-        levelRenderState.haveGlowingEntities = true;
-    }
-
-    @Inject(method = "renderLevel", at = @At("HEAD"))
-    private void initOutlineIfNeeded(GraphicsResourceAllocator resourceAllocator, DeltaTracker deltaTracker, boolean renderOutline, CameraRenderState cameraState, Matrix4fc modelViewMatrix, GpuBufferSlice terrainFog, Vector4f fogColor, boolean shouldRenderSky, ChunkSectionsToRender chunkSectionsToRender, CallbackInfo ci) {
-        if (this.entityOutlineTarget == null) {
-            this.initOutline();
-        }
+    private void enableGlow(FrameGraphBuilder frame, FeatureRenderDispatcher.PreparedFrame featureFrame, GpuBufferSlice terrainFog, LevelRenderState levelRenderState, ProfilerFiller profiler, ChunkSectionsToRender chunkSectionsToRender, CallbackInfo ci) {
+        levelRenderState.shouldShowEntityOutlines = true;
     }
     //?}
 
