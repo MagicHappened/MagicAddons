@@ -1,5 +1,6 @@
 package org.magic.magicaddons.ui.screens
 
+import com.mojang.blaze3d.platform.InputConstants
 import org.magic.magicaddons.util.ScreenUtil.splitMod
 import org.magic.magicaddons.util.ScreenUtil.modText
 import net.minecraft.client.gui.GuiGraphicsExtractor
@@ -8,7 +9,6 @@ import net.minecraft.client.input.CharacterEvent
 import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
-import org.lwjgl.glfw.GLFW
 import org.magic.magicaddons.Common
 import org.magic.magicaddons.config.ConfigShare
 import org.magic.magicaddons.config.MagicAddonsConfigJsonHandler
@@ -672,7 +672,7 @@ class ConfigScreen(val parent: Screen?) : MagicAddonsScreen(Component.literal("M
     }
 
     override fun onKeyPressed(event: KeyEvent): Boolean {
-        if (event.key() == GLFW.GLFW_KEY_ESCAPE) {
+        if (event.key() == InputConstants.KEY_ESCAPE) {
             if (searchBox.isFocused) {
                 searchBox.isFocused = false
                 closeDropdown()
@@ -684,7 +684,7 @@ class ConfigScreen(val parent: Screen?) : MagicAddonsScreen(Component.literal("M
             }
         }
         if (searchBox.isFocused) {
-            if (event.key() == GLFW.GLFW_KEY_ENTER || event.key() == GLFW.GLFW_KEY_KP_ENTER) {
+            if (event.key() == InputConstants.KEY_RETURN || event.key() == InputConstants.KEY_NUMPADENTER) {
                 searchResults.firstOrNull()?.let { goToSearchResult(it) }
                 return true
             }

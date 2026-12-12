@@ -21,15 +21,19 @@ import org.magic.magicaddons.data.greenhouse.crops.CropDefinition
 import org.magic.magicaddons.data.greenhouse.crops.CropRegistry
 import org.magic.magicaddons.data.greenhouse.crops.Footprint
 import org.magic.magicaddons.data.greenhouse.crops.Plant
+import org.magic.magicaddons.data.greenhouse.plot.CoopPlan
 import org.magic.magicaddons.data.greenhouse.plot.DiagnosticPlanner
 import org.magic.magicaddons.data.greenhouse.plot.GREENHOUSE_SIZE
 import org.magic.magicaddons.data.greenhouse.plot.GreenhouseGrid
 import org.magic.magicaddons.data.greenhouse.plot.GreenhouseLayout
 import org.magic.magicaddons.data.greenhouse.plot.LayoutSlot
+import org.magic.magicaddons.data.greenhouse.plot.PlanOwner
 import org.magic.magicaddons.data.greenhouse.plot.PlotLayout
 import org.magic.magicaddons.data.greenhouse.plot.PlotPrediction
 import org.magic.magicaddons.data.greenhouse.plot.SoftImport
 import org.magic.magicaddons.data.greenhouse.transfer.LayoutTransferResult
+import org.magic.magicaddons.data.server.CoopPlanSync
+import org.magic.magicaddons.data.server.CoopSync
 import org.magic.magicaddons.features.customization.Customization
 import org.magic.magicaddons.features.farming.greenhousePresets.GreenhousePresets
 import org.magic.magicaddons.features.farming.greenhousePresets.PlannerNeeds
@@ -39,6 +43,7 @@ import org.magic.magicaddons.features.farming.greenhousePresets.lookups.Bioanaly
 import org.magic.magicaddons.features.farming.greenhousePresets.render.DiagnosticHighlight
 import org.magic.magicaddons.features.farming.greenhousePresets.render.PlantHighlight
 import org.magic.magicaddons.features.farming.greenhousePresets.warnings.PlantWarnings
+import kotlin.math.roundToInt
 import org.magic.magicaddons.ui.HoverableContainer
 import org.magic.magicaddons.ui.OverlayContext
 import org.magic.magicaddons.ui.OverlayRenderable
@@ -58,7 +63,13 @@ import org.magic.magicaddons.ui.widgets.greenhouse.MarkChoice
 import org.magic.magicaddons.ui.widgets.greenhouse.PlacedChoice
 import org.magic.magicaddons.features.farming.greenhousePresets.lookups.CropSupply
 import org.magic.magicaddons.ui.widgets.greenhouse.PaletteItem
-import org.magic.magicaddons.ui.widgets.greenhouse.PlantLabelTabs
+import org.magic.magicaddons.ui.widgets.greenhouse.PlantLabelChips
+import org.magic.magicaddons.ui.widgets.greenhouse.ApplyPresetContext
+import org.magic.magicaddons.ui.widgets.greenhouse.MatchPlotsOverlay
+import org.magic.magicaddons.ui.widgets.greenhouse.PlotFlowEditor
+import org.magic.magicaddons.data.greenhouse.plot.FlowStep
+import org.magic.magicaddons.features.farming.greenhousePresets.flows.FlowRunner
+import org.magic.magicaddons.features.farming.greenhousePresets.flows.PresetMatcher
 import org.magic.magicaddons.ui.widgets.greenhouse.PlantPalette
 import org.magic.magicaddons.ui.widgets.greenhouse.PresetPanel
 import org.magic.magicaddons.ui.widgets.greenhouse.RenameContext
@@ -131,7 +142,11 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         onEditPreset = { editAssignedPreset() },
         onSaveAsPreset = { saveGreenhouseAsPreset() },
         onRescan = { askRescan(it) },
-        layoutToExport = { displayedGrid()?.let { presetCopyOf(it.layout) } }
+        layoutToExport = { displayedGrid()?.let { presetCopyOf(it.layout) } },
+        onRunningPlanPicked = { owner -> pickRunningPlanForDisplayedGrid(owner) },
+        onShareToCoop = { askShareToCoop(it) },
+        onCopyCoopPlan = { copyCoopPlanToPresets() },
+        onClearCoopPlan = { askClearCoopPlan(it) }
     )
 
     private var actionRowX: Int = 0
@@ -144,8 +159,10 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
     private var predictShelfY: Int = 0
     private var predictShelfHeight: Int = 0
     private var predictShelfChorusLines: Int = 0
+    private var predictShelfSpawnLines: Int = 0
     private var chorusLineBox: ScreenRect? = null
     private var chorusPlanLineBox: ScreenRect? = null
+    private var spawnLineBox: ScreenRect? = null
     private var chorusPlan: ChorusPlanView? = null
     private var actionShelfY: Int = 0
 
@@ -174,10 +191,9 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
 
     private val presetPanel = PresetPanel(
         this,
-        onAssignToGreenhouse = { assignedLayout, selectedGrid, noRotate ->
-            assignPresetLayout(assignedLayout, selectedGrid, noRotate)
-        },
-        onImported = { result, soft -> applyImport(result, soft) },
+        onPlanner = { openApplyMenu(it) },
+        onEditFlow = { openFlowEditor() },
+        onImported = { result, soft, asNewPreset -> applyImport(result, soft, asNewPreset) },
         onDelete = { removePresetLayout(it) },
         onNewPreset = { newPreset() },
         shownPlot = { displayedGridWidget?.layout },
@@ -188,13 +204,34 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
 
     private var slotSize: Int = 0
 
-    private val plantLabelTabs = PlantLabelTabs()
+    private val plantLabelChips = PlantLabelChips(onTeleport = { teleportToDisplayedPlot() })
+
+    private data class StepTab(val index: Int, val step: FlowStep)
+
+    private val stepTabs = Bookmarks<StepTab>(
+        side = Bookmarks.Side.Right,
+        labelOf = { "s${it.index + 1}" },
+        tooltipOf = { it.step.title(it.index) },
+        tabLength = STEP_TAB_LENGTH,
+        tuckUnderFrame = BORDER_PADDING,
+        onPick = { tab, event -> onStepTabPicked(tab, event) }
+    )
+
+    private val backStepButton = ClickableButtonWidget(BACK_STEP_LABEL)
+
+    private var chipRowTop: Int = 0
+    private var flowBoxTop: Int = 0
+
+
+
 
     private val scrollHint = ScrollHint(SCROLL_HINT_GREENHOUSES)
 
     private val plotTabs = Bookmarks<PlotLayout>(
         side = Bookmarks.Side.Top,
         labelOf = { it.displayName() },
+        tooltipOf = { layout -> followedCoopPlanOn(layout)?.let { coopPlanTabTooltipOf(it) } },
+        dotColorOf = { layout -> Common.UI.CHECK_COLOR.takeIf { followedCoopPlanOn(layout) != null } },
         onPick = { layout, event ->
             if (event.button() == 1) {
                 openRenameContext(event, layout.displayName()) { name -> layout.name = name }
@@ -204,16 +241,18 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         }
     )
 
-    private val teleportTab = Bookmarks<String>(
-        side = Bookmarks.Side.Bottom,
-        labelOf = { it },
-        onPick = { _, _ ->
-            displayedGridWidget?.layout
-                ?.takeIf { it.kind == PlotLayout.Kind.PLOT_PRESET }
-                ?.number
-                ?.let { ChatUtils.sendCommand("tptoplot $it") }
-        }
-    ).apply { items = listOf(TELEPORT_LABEL) }
+    private fun followedCoopPlanOn(layout: PlotLayout): CoopPlan? =
+        GreenhouseData.greenhouseGrids.firstOrNull { it.layout === layout }?.state?.takeIf { it.isFollowingCoopPlan }?.coopPlan
+
+    private fun coopPlanTabTooltipOf(plan: CoopPlan): String =
+        "Coop plan: ${plan.name} · step ${plan.stepIndex + 1} of ${plan.stepCount} · shared by ${CoopPlan.memberNameInSentence(plan.sharedBy)}"
+
+    private fun teleportToDisplayedPlot() {
+        displayedGridWidget?.layout
+            ?.takeIf { it.kind == PlotLayout.Kind.PLOT_PRESET }
+            ?.number
+            ?.let { ChatUtils.sendCommand("tptoplot $it") }
+    }
 
     private val plantPalette = PlantPalette(
         this,
@@ -236,8 +275,15 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
     private var shownPlot: PlotLayout?
         get() = GreenhouseData.currentPreset?.plots?.getOrNull(lastShownPlotIndex)
         set(value) {
-            lastShownPlotIndex = GreenhouseData.currentPreset?.plots?.indexOfFirst { it === value }?.coerceAtLeast(0) ?: 0
+            val plots = GreenhouseData.currentPreset?.plots
+            val plot = value?.let { GreenhouseData.presetPlotOf(it) ?: it }
+            lastShownPlotIndex = plots?.indexOfFirst { it === plot }?.coerceAtLeast(0) ?: 0
+            lastShownStepIndex = plot?.stepIndexOf(value ?: plot) ?: 0
         }
+
+    private val shownStepLayout: PlotLayout?
+        get() = shownPlot?.let { plot -> plot.steps.getOrNull(lastShownStepIndex)?.layout ?: plot }
+
 
     private val presetPlotTabs = Bookmarks<PresetPlotTab>(
         side = Bookmarks.Side.Top,
@@ -250,6 +296,7 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
                     openRenameContext(event, presetPlotTitle(tab.layout)) { name -> tab.layout.name = name }
                 tab is PresetPlotTab.Part -> {
                     shownPlot = tab.layout
+                    lastShownStepIndex = 0
                     initPresetLayout()
                 }
             }
@@ -260,7 +307,6 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
 
     private var isPresetCleared = false
 
-    private val cropPreviewButton = ClickableButtonWidget("Crop Preview")
 
     override fun onInit() {
         super.onInit()
@@ -271,7 +317,8 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         width = (width / drawScale).toInt()
         height = (height / drawScale).toInt()
 
-        GreenhouseData.calculatePendingChorusRisks()
+        GreenhouseData.calculatePendingForecasts()
+        PlantLabelChips.showStageLabels()
         initBaseLayout()
 
         GreenhouseData.warnUnknownValues()
@@ -281,9 +328,9 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         topMargin = height / 10
 
         gridTop = maxOf(topMargin, NAME_TOP + textBoxHeight(" ") + Common.UI.SPACING + Bookmarks.TOTAL_REACH + BORDER_PADDING)
-        val spaceBelowGrid = Bookmarks.TOTAL_REACH + Common.UI.SPACING + cropPreviewButton.height + Common.UI.SPACING_LARGE
+        val spaceBelowGrid = CHIP_STRIP_HEIGHT + FLOW_BOX_HEIGHT + Common.UI.SPACING_LARGE
 
-        val spaceBesideGrid = TOOLBAR_WIDTH + PlantLabelTabs.TOTAL_WIDTH + Common.UI.SPACING_LARGE * 2
+        val spaceBesideGrid = TOOLBAR_WIDTH + Bookmarks.TOTAL_REACH + Common.UI.SPACING_LARGE * 3
         val gridHeightAvailable = height - gridTop - BORDER_PADDING * 2 - spaceBelowGrid
         val gridWidthAvailable = width - spaceBesideGrid - BORDER_PADDING * 2
 
@@ -295,9 +342,6 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         gridLeft = ((width - gridSpan) / 2).coerceAtLeast(TOOLBAR_WIDTH + Common.UI.SPACING_LARGE)
 
         layoutShelves()
-
-        cropPreviewButton.x = (width - cropPreviewButton.width) / 2
-        cropPreviewButton.y = height - cropPreviewButton.height - Common.UI.SPACING_LARGE - 2
 
         layoutGreenhouseWidgets()
         layoutPresetWidgets()
@@ -329,9 +373,10 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
 
         predictShelfY = viewShelfY + viewShelfHeight + Common.UI.SPACING_LARGE
         predictShelfChorusLines = chorusLineCount()
+        predictShelfSpawnLines = spawnLineCount()
         predictShelfHeight = if (currentDisplay == DisplayMode.Greenhouses) {
             shelfTitleHeight() + ActionPanel.PADDING * 2 + SliderWidget.HEIGHT + Common.UI.SPACING +
-                    font.lineHeight * (2 + predictShelfChorusLines)
+                    font.lineHeight * (2 + predictShelfChorusLines + predictShelfSpawnLines)
         } else {
             0
         }
@@ -353,15 +398,18 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
     private fun layoutGreenhouseWidgets() {
         plotTabs.layoutAlong(gridLeft - BORDER_PADDING, gridTop - BORDER_PADDING, gridSpan + BORDER_PADDING * 2)
 
-        teleportTab.layoutAlong(
-            gridLeft + (gridSpan - TELEPORT_WIDTH) / 2,
-            gridTop + gridSpan + BORDER_PADDING,
-            TELEPORT_WIDTH
-        )
+        chipRowTop = gridTop + gridSpan + BORDER_PADDING
+        plantLabelChips.layoutAlong(gridLeft - BORDER_PADDING + Common.UI.SPACING, chipRowTop + (CHIP_STRIP_HEIGHT - PlantLabelChips.HEIGHT) / 2)
+        flowBoxTop = chipRowTop + CHIP_STRIP_HEIGHT - Common.UI.BORDER_SIZE
 
         greenhousePanel.layoutIn(actionRowX, actionRowY, shelfWidth)
-        plantLabelTabs.layoutAgainstGrid(gridLeft + gridSpan, gridTop, gridSpan)
+        stepTabs.layoutAlong(gridLeft + gridSpan + BORDER_PADDING, gridTop - BORDER_PADDING, gridSpan + BORDER_PADDING * 2)
     }
+
+
+    private fun isStepTabsShown(): Boolean = stepTabs.items.isNotEmpty()
+
+    private fun gridRightReach(): Int = if (isStepTabsShown()) Bookmarks.TOTAL_REACH else 0
 
     private fun layoutPresetWidgets() {
         presetPlotTabs.layoutAlong(gridLeft - BORDER_PADDING, gridTop - BORDER_PADDING, gridSpan + BORDER_PADDING * 2)
@@ -436,9 +484,44 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         plotTabs.items = greenhouseGridWidgets.map { it.layout }
         plotTabs.selectedItem = displayedGridWidget?.layout
         restorePrediction()
+        showStepTabsOfDisplayedGrid()
 
         layoutNameBox()
     }
+
+    private fun showStepTabsOfDisplayedGrid() {
+        val running = displayedGrid()?.let { FlowRunner.runningOn(it) }
+        showStepTabsFor(running?.plot, running?.stepIndex ?: 0)
+    }
+
+    private fun showStepTabsFor(plot: PlotLayout?, stepIndex: Int) {
+        stepTabs.items = if (plot != null && plot.hasSteps) plot.steps.mapIndexed { index, step -> StepTab(index, step) } else emptyList()
+        stepTabs.selectedItem = stepTabs.items.getOrNull(stepIndex)
+    }
+
+    private fun onStepTabPicked(tab: StepTab, event: MouseButtonEvent) {
+        when (currentDisplay) {
+            DisplayMode.Presets -> {
+                lastShownStepIndex = tab.index
+                initPresetLayout()
+            }
+            DisplayMode.Greenhouses -> {
+                val grid = displayedGrid() ?: return
+                val running = FlowRunner.runningOn(grid) ?: return
+                if (tab.index == running.stepIndex) return
+                val question = "Move ${grid.layout.displayName()} to ${tab.step.title(tab.index)}?"
+                val (menuX, menuY) = OverlayRenderable.placeOnScreen(event.x.toInt(), event.y.toInt(), ConfirmContext.widthFor(question), ConfirmContext.heightFor())
+                addContext(ConfirmContext(menuX, menuY, question, this) {
+                    FlowRunner.moveTo(grid, tab.index)
+                    initGreenhouseLayout()
+                })
+            }
+        }
+    }
+
+
+
+
 
     private fun initPresetLayout() {
         dropPrediction()
@@ -453,16 +536,19 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         if (shownPreset != null && shownPlot !in shownPreset.plots) shownPlot = null
 
         shownPreset?.plots?.forEach { plot ->
-            presetGridWidgets.add(newGridWidget(plot, turns = 0))
+            plot.steps.forEach { step -> presetGridWidgets.add(newGridWidget(step.layout, turns = 0)) }
         }
-        val shown = shownPlot ?: shownPreset?.plots?.firstOrNull()
+        val shownPlotNow = shownPlot ?: shownPreset?.plots?.firstOrNull()
+        if (lastShownStepIndex >= (shownPlotNow?.steps?.size ?: 1)) lastShownStepIndex = 0
+        val shown = shownPlotNow?.steps?.getOrNull(lastShownStepIndex)?.layout ?: shownPlotNow
         displayedGridWidget = presetGridWidgets.find { it.layout === shown }
+        showStepTabsFor(shownPlotNow, lastShownStepIndex)
 
         presetPlotTabs.items = if (shownPreset == null) emptyList() else buildList {
             shownPreset.plots.forEach { add(PresetPlotTab.Part(it)) }
             if (shownPreset.plots.size < GreenhouseLayout.MAX_PLOTS) add(PresetPlotTab.Add)
         }
-        presetPlotTabs.selectedItem = shown?.let { PresetPlotTab.Part(it) }
+        presetPlotTabs.selectedItem = shownPlotNow?.let { PresetPlotTab.Part(it) }
 
         displayedName = shownPreset?.displayName() ?: "Unknown Preset"
 
@@ -819,6 +905,7 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
     private fun saveUndoSnapshot(layout: PlotLayout) = saveHistoryStep(snapshot(layout))
 
     private fun saveHistoryStep(step: HistoryStep) {
+        GreenhouseData.noteUnsavedChange()
         undoStack.addLast(step)
         if (undoStack.size > HISTORY_LIMIT) undoStack.removeFirst()
         redoStack.clear()
@@ -886,12 +973,14 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
 
     private fun undo() {
         val step = takeLiveStep(undoStack) ?: return
+        GreenhouseData.noteUnsavedChange()
         redoStack.addLast(revertStep(step))
         initPresetLayout()
     }
 
     private fun redo() {
         val step = takeLiveStep(redoStack) ?: return
+        GreenhouseData.noteUnsavedChange()
         undoStack.addLast(reapplyStep(step))
         initPresetLayout()
     }
@@ -947,22 +1036,28 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
     }
 
     private fun stopPlannersOn(plot: PlotLayout) {
+        val layouts = plot.steps.map { it.layout }
         GreenhouseData.greenhouseGrids
-            .filter { it.state.assignedLayout === plot }
+            .filter { grid -> layouts.any { it === grid.state.ownPlan.assignedLayout } }
             .forEach { GreenhouseData.unplanGreenhouse(it) }
     }
 
     private fun turnShownPlot(turns: Int) {
         val grid = displayedGridWidget ?: return
+        val plot = GreenhouseData.presetPlotOf(grid.layout) ?: grid.layout
+        val layouts = plot.steps.map { it.layout }
 
-        saveUndoSnapshot(grid.layout)
-        grid.layout.copyContentsFrom(grid.layout.turnedBy(turns))
+        layouts.forEach { layout ->
+            saveUndoSnapshot(layout)
+            layout.copyContentsFrom(layout.turnedBy(turns))
+        }
 
         GreenhouseData.greenhouseGrids
-            .filter { it.state.assignedLayout === grid.layout }
-            .forEach { it.state.planTurns = Math.floorMod(it.state.planTurns - turns, 4) }
+            .map { it.state.ownPlan }
+            .filter { ownPlan -> layouts.any { it === ownPlan.assignedLayout } }
+            .forEach { it.planTurns = Math.floorMod(it.planTurns - turns, 4) }
 
-        grid.rebuildWidgets()
+        presetGridWidgets.filter { widget -> layouts.any { it === widget.layout } }.forEach { it.rebuildWidgets() }
     }
 
     private fun newPreset() {
@@ -996,23 +1091,23 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         followPlayerTurn()
 
         val grid = displayedGrid()
-        val assignedChoice = grid?.state?.assignedLayout?.let { plan ->
-            GreenhousePanel.PlanChoice(plan, GreenhouseData.nameInFull(plan) + if (grid.state.planTurns == 0) "" else " (turned ${grid.state.planTurns * 90}°)")
+        val ownPlan = grid?.state?.ownPlan
+        val assignedChoice = ownPlan?.assignedLayout?.let { plan ->
+            val plot = GreenhouseData.presetPlotOf(plan) ?: plan
+            GreenhousePanel.PlanChoice(plot, GreenhouseData.nameInFull(plan) + if (ownPlan.planTurns == 0) "" else " (turned ${ownPlan.planTurns * 90}°)")
         }
         val planChoices = GreenhouseData.presetGrids.flatMap { it.plots }.map { plan ->
-            assignedChoice?.takeIf { it.plot === plan } ?: GreenhousePanel.PlanChoice(plan, GreenhouseData.nameInFull(plan))
+            assignedChoice?.takeIf { it.plot === plan } ?: GreenhousePanel.PlanChoice(plan, GreenhouseData.nameInFull(plan) + if (plan.hasSteps) " (${plan.steps.size} steps)" else "")
         }
-        greenhousePanel.showPlans(planChoices, assignedChoice, grid?.state?.noRotateAssignedLayout == true)
+        greenhousePanel.showPlans(planChoices, assignedChoice, ownPlan?.noRotateAssignedLayout == true)
+        greenhousePanel.showCoopSlot(coopSlotOf(grid))
 
         if (displayedGridWidget != null) {
             when (currentDisplay) {
-                DisplayMode.Greenhouses -> {
-                    plotTabs.render(graphics)
-                    plantLabelTabs.extractRenderState(graphics, mouseX, mouseY, delta)
-                    teleportTab.render(graphics)
-                }
+                DisplayMode.Greenhouses -> plotTabs.render(graphics)
                 DisplayMode.Presets -> presetPlotTabs.render(graphics)
             }
+            if (isStepTabsShown()) stepTabs.render(graphics)
         }
 
         graphics.drawPanel(
@@ -1034,9 +1129,10 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
 
         graphics.drawShelf(shelfLeft, viewShelfY, shelfLeft + shelfWidth, viewShelfY + viewShelfHeight, SHELF_VIEW)
 
-        if (chorusLineCount() != predictShelfChorusLines) relayoutShelves()
+        if (chorusLineCount() != predictShelfChorusLines || spawnLineCount() != predictShelfSpawnLines) relayoutShelves()
         chorusLineBox = null
         chorusPlanLineBox = null
+        spawnLineBox = null
         if (predictShelfHeight > 0) {
             graphics.drawShelf(
                 shelfLeft,
@@ -1070,7 +1166,9 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
                 Common.UI.TEXT_COLOR,
                 false
             )
-            val chorusLineY = predictSlider.y + SliderWidget.HEIGHT + Common.UI.SPACING + font.lineHeight * 2
+            val spawnLineY = predictSlider.y + SliderWidget.HEIGHT + Common.UI.SPACING + font.lineHeight * 2
+            if (predictShelfSpawnLines >= 1) drawSpawnLine(graphics, spawnLineY)
+            val chorusLineY = spawnLineY + font.lineHeight * predictShelfSpawnLines
             if (predictShelfChorusLines >= 1) drawChorusLine(graphics, chorusLineY)
             if (predictShelfChorusLines >= 2) chorusPlan?.let { drawChorusPlanLine(graphics, it, chorusLineY + font.lineHeight) }
         }
@@ -1092,11 +1190,7 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
             diagnosedGrid?.let { renderDiagnoseLine(graphics, it, diagnoseLineTop, mouseX, mouseY) }
         }
 
-        val rightShelfLeft = if (currentDisplay == DisplayMode.Greenhouses) {
-            plantLabelTabs.x + PlantLabelTabs.TOTAL_WIDTH
-        } else {
-            gridLeft + gridSpan + BORDER_PADDING + Common.UI.SPACING_LARGE
-        }
+        val rightShelfLeft = gridLeft + gridSpan + BORDER_PADDING + gridRightReach() + Common.UI.SPACING_LARGE
         val rightShelfWidth = minOf(shelfWidth, width - rightShelfLeft - Common.UI.SPACING_LARGE)
         renderContentsShelf(graphics, rightShelfLeft, gridTop - BORDER_PADDING, rightShelfWidth.coerceAtLeast(MIN_ACTION_ROW_WIDTH), mouseX, mouseY)
 
@@ -1110,7 +1204,6 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         presetsButton.isPressed = currentDisplay == DisplayMode.Presets
         plotsButton.extractRenderState(graphics, mouseX, mouseY, delta)
         presetsButton.extractRenderState(graphics, mouseX, mouseY, delta)
-        cropPreviewButton.extractRenderState(graphics, mouseX, mouseY, delta)
 
         if (isWarningHovered) {
             graphics.drawSimpleTooltip(
@@ -1126,17 +1219,14 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         renderOverlays(graphics, mouseX, mouseY, delta)
 
         when (currentDisplay) {
-            DisplayMode.Greenhouses -> {
-                plotTabs.renderTooltip(graphics, mouseX, mouseY)
-                plantLabelTabs.renderTooltip(graphics, mouseX, mouseY)
-                teleportTab.renderTooltip(graphics, mouseX, mouseY)
-            }
+            DisplayMode.Greenhouses -> plotTabs.renderTooltip(graphics, mouseX, mouseY)
             DisplayMode.Presets -> {
                 if (displayedGridWidget != null) presetPlotTabs.renderTooltip(graphics, mouseX, mouseY)
                 plantPalette.renderDrag(graphics)
                 plantPalette.renderTooltip(graphics, mouseX, mouseY)
             }
         }
+        if (isStepTabsShown()) stepTabs.renderTooltip(graphics, mouseX, mouseY)
 
         if (tickTimePinned) {
             drawPinnedTickTime(graphics, mouseX, mouseY)
@@ -1161,6 +1251,13 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         chorusPlanLineBox?.let { (lineX, lineTop, lineWidth, lineHeight) ->
             if (mouseX in lineX until lineX + lineWidth && mouseY in lineTop until lineTop + lineHeight) {
                 graphics.drawTooltipAtCursor(CHORUS_PLAN_TOOLTIP, mouseX, mouseY)
+                return
+            }
+        }
+
+        spawnLineBox?.let { (lineX, lineTop, lineWidth, lineHeight) ->
+            if (mouseX in lineX until lineX + lineWidth && mouseY in lineTop until lineTop + lineHeight) {
+                graphics.drawTooltipAtCursor(spawnLineTooltip(), mouseX, mouseY)
                 return
             }
         }
@@ -1528,8 +1625,16 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         inRect(mouseX, mouseY, tickTimeBox.x, tickTimeBox.y, tickTimeBox.width, tickTimeBox.height)
 
     private fun renderGreenhouseMode(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
-        displayedGridWidget?.shownLabel = PlantLabelTabs.selectedLabel
+        displayedGridWidget?.shownLabel = PlantLabelChips.selectedLabel
         displayedGridWidget?.cropIdsWithoutLabel = GreenhouseData.miscInfo.cropsWithoutInfo
+
+        if (displayedGridWidget != null) {
+            val left = gridLeft - BORDER_PADDING
+            graphics.drawPanel(left, chipRowTop - Common.UI.BORDER_SIZE, left + gridSpan + BORDER_PADDING * 2, chipRowTop + CHIP_STRIP_HEIGHT)
+            plantLabelChips.isTeleportShown = true
+            plantLabelChips.render(graphics, mouseX, mouseY, delta)
+            renderRunningFlowBox(graphics, mouseX, mouseY, delta)
+        }
 
         scrollHint.tooltip = SCROLL_HINT_GREENHOUSES
         scrollHint.placeInStrip(
@@ -1546,11 +1651,47 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         presetSelector.extractRenderState(graphics, mouseX, mouseY, delta)
         plantPalette.render(graphics, mouseX, mouseY, delta)
         renderDropTarget(graphics)
+        shownPlot?.let { plot -> renderStepStrip(graphics, plot, lastShownStepIndex, chipRowTop - Common.UI.BORDER_SIZE) }
 
         scrollHint.tooltip = SCROLL_HINT_PRESETS
         scrollHint.placeBesideControl(presetSelector.x + presetSelector.width, presetSelector.y, presetSelector.height)
 
         presetPanel.extractRenderState(graphics, mouseX, mouseY, delta)
+    }
+
+
+    private fun renderStepStrip(graphics: GuiGraphicsExtractor, plot: PlotLayout, stepIndex: Int, top: Int) {
+        if (!plot.hasSteps) return
+        val step = plot.steps.getOrNull(stepIndex) ?: return
+        val loop = if (plot.flow?.loop == true) " · loops" else ""
+        val first = "${plot.displayName()} step ${stepIndex + 1} of ${plot.steps.size} · ${step.title(stepIndex)}$loop"
+        val exit = step.exitText()?.let { "Done when $it" } ?: if (stepIndex == plot.steps.lastIndex) "Last step" else "No exit"
+        val second = listOfNotNull(exit, step.policyText()).joinToString(" · ")
+        drawFlowBox(graphics, top, first, second)
+    }
+
+    private fun renderRunningFlowBox(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, delta: Float) {
+        val grid = displayedGrid() ?: return
+        val running = FlowRunner.runningOn(grid) ?: return
+        val runningName = if (grid.state.isFollowingCoopPlan) "Coop plan" else "Running ${running.preset.displayName()}"
+        val first = "$runningName · ${running.preset.plotTitle(running.plot)}, step ${running.stepIndex + 1} of ${running.stepCount}: ${running.step.title(running.stepIndex)}"
+        val second = FlowRunner.needLine(grid, running) ?: if (running.nextIndex == null) "Last step, nothing more to wait for" else "No exit, move on by hand"
+        val boxWidth = gridSpan + BORDER_PADDING * 2
+        val hasBack = grid.state.previousStep != null
+        drawFlowBox(graphics, flowBoxTop, first, second, if (hasBack) backStepButton.width + Common.UI.SPACING else 0)
+        if (!hasBack) return
+        backStepButton.x = gridLeft - BORDER_PADDING + boxWidth - FLOW_BOX_PADDING - backStepButton.width
+        backStepButton.y = flowBoxTop + (FLOW_BOX_HEIGHT - backStepButton.height) / 2
+        backStepButton.extractRenderState(graphics, mouseX, mouseY, delta)
+    }
+
+    private fun drawFlowBox(graphics: GuiGraphicsExtractor, top: Int, first: String, second: String, rightReserved: Int = 0) {
+        val left = gridLeft - BORDER_PADDING
+        val boxWidth = gridSpan + BORDER_PADDING * 2
+        graphics.drawPanel(left, top, left + boxWidth, top + FLOW_BOX_HEIGHT)
+        val textWidth = boxWidth - FLOW_BOX_PADDING * 2 - rightReserved
+        graphics.modText(font, Component.literal(font.plainSubstrByWidth(first, textWidth)), left + FLOW_BOX_PADDING, top + FLOW_BOX_PADDING, Common.UI.TEXT_COLOR)
+        graphics.modText(font, Component.literal(font.plainSubstrByWidth(second, textWidth)), left + FLOW_BOX_PADDING, top + FLOW_BOX_PADDING + font.lineHeight + 2, Common.UI.TEXT_DIM_COLOR)
     }
 
     private fun inLayoutUnits(event: MouseButtonEvent): MouseButtonEvent = event.at(event.x / drawScale, event.y / drawScale)
@@ -1601,10 +1742,6 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
             predictSlider.mouseClicked(layoutEvent.x, layoutEvent.y)
         ) return true
 
-        if (cropPreviewButton.mouseClicked(layoutEvent, doubled)) {
-            ScreenUtil.setScreen(CropPreviewScreen(this))
-            return true
-        }
 
         if (plotsButton.mouseClicked(layoutEvent, doubled)) {
             showDisplay(DisplayMode.Greenhouses)
@@ -1648,14 +1785,24 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
 
         if (displayedGridWidget != null) {
             if (plotTabs.mouseClicked(event)) return true
-            if (teleportTab.mouseClicked(event)) return true
+            if (isStepTabsShown() && stepTabs.mouseClicked(event)) return true
+            if (plantLabelChips.mouseClicked(event, doubled)) return true
+            if (backStepButton.mouseClicked(event, doubled)) {
+                displayedGrid()?.let { grid ->
+                    FlowRunner.stepBack(grid)
+                    initGreenhouseLayout()
+                }
+                return true
+            }
         }
 
-        return plantLabelTabs.mouseClicked(event)
+        return false
     }
+
 
     private fun handlePresetClick(event: MouseButtonEvent, doubled: Boolean): Boolean {
         if (displayedGridWidget != null && presetPlotTabs.mouseClicked(event)) return true
+        if (displayedGridWidget != null && isStepTabsShown() && stepTabs.mouseClicked(event)) return true
 
         if (event.button() == 1 && plantPalette.isHoldingTool) {
             plantPalette.clearTools()
@@ -1714,9 +1861,9 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
 
         when (currentDisplay) {
             DisplayMode.Greenhouses -> {
-                plantLabelTabs.mouseMoved(widgetX, widgetY)
+                plantLabelChips.mouseMoved(widgetX, widgetY)
+                backStepButton.mouseMoved(widgetX, widgetY)
                 plotTabs.mouseMoved(widgetX, widgetY)
-                teleportTab.mouseMoved(widgetX, widgetY)
                 greenhousePanel.mouseMoved(widgetX, widgetY)
             }
             DisplayMode.Presets -> {
@@ -1725,11 +1872,11 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
                 presetPanel.mouseMoved(widgetX, widgetY)
             }
         }
+        stepTabs.mouseMoved(widgetX, widgetY)
 
         displayedGridWidget?.mouseMoved(widgetX, widgetY)
         plotsButton.mouseMoved(widgetX, widgetY)
         presetsButton.mouseMoved(widgetX, widgetY)
-        cropPreviewButton.mouseMoved(widgetX, widgetY)
 
         hoveredElement = hoveredElement
             ?: displayedGridWidget?.hoveredElement
@@ -1759,6 +1906,8 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
 
     override fun onMouseReleased(event: MouseButtonEvent): Boolean {
         lastPaintedCell = null
+        overlays.filterIsInstance<MatchPlotsOverlay>().forEach { it.mouseReleased(event.x / drawScale, event.y / drawScale) }
+        overlays.filterIsInstance<PlotFlowEditor>().forEach { it.mouseReleased(event.x / drawScale, event.y / drawScale) }
         predictSlider.mouseReleased()
         awayTicksSlider.mouseReleased()
         plantPalette.mouseReleased()?.let { placePaletteItem(it, event.x / drawScale, event.y / drawScale) }
@@ -1780,7 +1929,7 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         }
 
         when (currentDisplay) {
-            DisplayMode.Greenhouses -> plantLabelTabs.cycleSelectedLabel(down = scrollY < 0)
+            DisplayMode.Greenhouses -> plantLabelChips.cycleSelectedLabel(down = scrollY < 0)
             DisplayMode.Presets -> cycleDisplayedGrid(forward = scrollY < 0)
         }
 
@@ -1811,12 +1960,12 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         initPresetLayout()
     }
 
-    private fun applyImport(result: LayoutTransferResult.Imported, soft: Boolean) {
+    private fun applyImport(result: LayoutTransferResult.Imported, soft: Boolean, asNewPreset: Boolean) {
         val shownPreset = GreenhouseData.currentPreset
         val shown = displayedGridWidget?.layout
         val incoming = result.plots.filterNot { it.isEmpty() }.ifEmpty { result.plots.take(1) }
 
-        if (shownPreset == null || shown == null) {
+        if (asNewPreset || shownPreset == null || shown == null) {
             importAsNewPreset(result)
             return
         }
@@ -1850,6 +1999,7 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
                 incoming.zip(targets).forEach { (plot, target) ->
                     saveUndoSnapshot(target)
                     target.copyContentsFrom(plot)
+                    target.adoptFlowFrom(plot)
                     if (target.name == null && incoming.size > 1) target.name = plot.name
                 }
                 shownPlot = targets.first()
@@ -1860,6 +2010,7 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
             incoming.size == 1 -> {
                 saveUndoSnapshot(shown)
                 shown.copyContentsFrom(incoming.first())
+                shown.adoptFlowFrom(incoming.first())
                 initPresetLayout()
                 ChatUtils.sendWithPrefix("Imported into ${GreenhouseData.fullPlotName(shown)}")
             }
@@ -1870,9 +2021,7 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
     private fun importAsNewPreset(result: LayoutTransferResult.Imported) {
         val preset = GreenhouseLayout(id = PlotLayout.presetId(GreenhouseData.computeNextAvailableId()), name = result.nameForPreset)
         result.plots.forEachIndexed { index, plot ->
-            PlotLayout(id = preset.plotId(index), name = plot.name.takeIf { index > 0 || result.plots.size > 1 })
-                .also { it.copyContentsFrom(plot) }
-                .let(preset.plots::add)
+            plot.copyWithSteps(preset.plotId(index), plot.name.takeIf { index > 0 || result.plots.size > 1 }).let(preset.plots::add)
         }
         addPresetLayout(preset)
     }
@@ -1884,6 +2033,11 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         Direction.SOUTH -> 2
         Direction.WEST -> 3
         else -> 0
+    }
+
+    override fun removed() {
+        GreenhouseData.saveIfChanged()
+        super.removed()
     }
 
     override fun onKeyPressed(event: KeyEvent): Boolean {
@@ -1902,6 +2056,7 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
 
         val menu = RenameContext(menuX, menuY, currentName, this) { name ->
             apply(name)
+            GreenhouseData.noteUnsavedChange()
             when (currentDisplay) {
                 DisplayMode.Presets -> initPresetLayout()
                 DisplayMode.Greenhouses -> {
@@ -1915,6 +2070,7 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
 
     private fun showDisplay(display: DisplayMode) {
         if (display == currentDisplay) return
+        if (currentDisplay != DisplayMode.Greenhouses) GreenhouseData.saveIfChanged()
 
         currentDisplay = display
         relayoutShelves()
@@ -2033,6 +2189,44 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         graphics.text(font, text, predictSlider.x, lineY, color, false)
     }
 
+    private fun isSpawnLineShown(): Boolean {
+        if (currentDisplay != DisplayMode.Greenhouses || !GreenhousePresets.warningTypeEnabled(PlantWarnings.LIKELY_SPAWNS_KEY)) return false
+        val state = gridBehindPrediction()?.state ?: return false
+
+        return state.isSpawnChanceCalculating || likelySpawnCount(state) != null
+    }
+
+    private fun spawnLineCount(): Int = if (isSpawnLineShown()) 1 else 0
+
+    private fun likelySpawnCount(state: GreenhouseGrid.GridState): Int? {
+        val chances = state.spawnChances ?: return null
+        val count = chances.countReachedWith(GreenhousePresets.spawnConfidence(), state.ticksSinceLastScan + predictSlider.value)
+
+        return count.takeIf { it >= GreenhousePresets.spawnCountThreshold() }
+    }
+
+    private fun confidencePercent(): Int = (GreenhousePresets.spawnConfidence() * 100).roundToInt()
+
+    private fun drawSpawnLine(graphics: GuiGraphicsExtractor, lineY: Int) {
+        val state = gridBehindPrediction()?.state ?: return
+        if (state.isSpawnChanceCalculating) {
+            graphics.text(font, Component.literal(SPAWN_LINE_CALCULATING), predictSlider.x, lineY, Common.UI.TEXT_DIM_COLOR, false)
+            return
+        }
+        val count = likelySpawnCount(state) ?: return
+        val text = Component.literal("$SPAWN_LINE${confidencePercent()}% for $count+ mutations")
+
+        spawnLineBox = ScreenRect(predictSlider.x, lineY, font.width(text), font.lineHeight)
+        graphics.text(font, text, predictSlider.x, lineY, Common.UI.SUCCESS_COLOR, false)
+    }
+
+    private fun spawnLineTooltip(): String {
+        val count = gridBehindPrediction()?.state?.let { likelySpawnCount(it) } ?: return ""
+        val moment = if (predictSlider.value >= 1) "will have spawned by then" else "have spawned since your last scan"
+
+        return "At least $count single stage mutations $moment, with ${confidencePercent()}% confidence"
+    }
+
     private fun predictWindowMs(): LongRange? {
         val ticks = predictSlider.value
         val tickMs = GreenhouseTickTime.tickMs ?: return null
@@ -2088,33 +2282,94 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
             initGreenhouseLayout()
             return
         }
-        assignPresetLayout(plan, grid, greenhousePanel.isNoRotateChecked)
+        assignPlotToGrid(plan, grid, noRotate = greenhousePanel.isNoRotateChecked)
     }
 
     private fun reassignWithNoRotate(noRotate: Boolean) {
         val grid = displayedGrid() ?: return
-        val plan = grid.state.assignedLayout ?: return
-        assignPresetLayout(plan, grid, noRotate)
+        val plan = grid.state.ownPlan.assignedLayout ?: return
+        assignPlotToGrid(GreenhouseData.presetPlotOf(plan) ?: plan, grid, noRotate = noRotate)
     }
 
     private fun turnPlan() {
         val grid = displayedGrid() ?: return
-        if (grid.state.assignedLayout == null) return
+        val ownPlan = grid.state.ownPlan
+        val plan = ownPlan.assignedLayout ?: return
 
-        grid.state.planTurns = Math.floorMod(grid.state.planTurns + 1, 4)
+        ownPlan.planTurns = Math.floorMod(ownPlan.planTurns + 1, 4)
         GreenhouseData.regenRender()
 
-        val plan = grid.state.assignedLayout ?: return
-        val planConfiguration = grid.configurationForLayout(plan.turnedBy(grid.state.planTurns))
-        ChatUtils.sendWithPrefix("Plan turned to ${grid.state.planTurns * 90}°. $planConfiguration")
+        val planConfiguration = grid.configurationForLayout(plan.turnedBy(ownPlan.planTurns))
+        ChatUtils.sendWithPrefix("Plan turned to ${ownPlan.planTurns * 90}°. $planConfiguration")
+    }
+
+    private fun coopSlotOf(grid: GreenhouseGrid?): GreenhousePanel.CoopSlot? {
+        grid ?: return null
+        if (CoopSync.state?.isCoop != true && !grid.state.isFollowingCoopPlan) return null
+        val plan = grid.state.coopPlan
+        val isPlanInMyPresets = plan != null && GreenhouseData.presetGrids.any { preset -> preset.plots.any { plan.hasSameStepsAs(it) } }
+
+        return GreenhousePanel.CoopSlot(grid.state.runs, grid.layout.displayName(), plan, isPlanInMyPresets)
+    }
+
+    private fun pickRunningPlanForDisplayedGrid(owner: PlanOwner) {
+        val grid = displayedGrid() ?: return
+        FlowRunner.switchRunningPlan(grid, owner)
+        initGreenhouseLayout()
+    }
+
+    private fun askShareToCoop(event: MouseButtonEvent) {
+        val grid = displayedGrid() ?: return
+        val ownLayout = grid.state.ownPlan.assignedLayout ?: return
+        val plot = GreenhouseData.presetPlotOf(ownLayout) ?: return
+        val plotName = grid.layout.displayName()
+        val question = "Share ${GreenhouseData.fullPlotName(plot)} as $plotName's coop plan?"
+        val note = grid.state.coopPlan?.let { replaced -> "It replaces ${replaced.name}, shared by ${CoopPlan.memberNameInSentence(replaced.sharedBy)}; everyone following it switches." }
+        val (menuX, menuY) = OverlayRenderable.placeOnScreen(
+            event.x.toInt(),
+            event.y.toInt(),
+            ConfirmContext.widthFor(question, note = note, confirmLabel = SHARE_TO_COOP_LABEL, cancelLabel = CANCEL_LABEL),
+            ConfirmContext.heightFor(note = note)
+        )
+        addContext(ConfirmContext(menuX, menuY, question, this, note = note, confirmLabel = SHARE_TO_COOP_LABEL, cancelLabel = CANCEL_LABEL) {
+            CoopPlanSync.sharePlotAsCoopPlan(grid, plot)
+        })
+    }
+
+    private fun askClearCoopPlan(event: MouseButtonEvent) {
+        val grid = displayedGrid() ?: return
+        if (grid.state.coopPlan == null) return
+        val plotName = grid.layout.displayName()
+        val question = "Clear $plotName's coop plan?"
+        val note = "Everyone following it goes back to their own plan on $plotName."
+        val (menuX, menuY) = OverlayRenderable.placeOnScreen(
+            event.x.toInt(),
+            event.y.toInt(),
+            ConfirmContext.widthFor(question, note = note, confirmLabel = CLEAR_COOP_PLAN_LABEL, cancelLabel = CANCEL_LABEL),
+            ConfirmContext.heightFor(note = note)
+        )
+        addContext(ConfirmContext(menuX, menuY, question, this, note = note, confirmLabel = CLEAR_COOP_PLAN_LABEL, cancelLabel = CANCEL_LABEL) {
+            CoopPlanSync.clearCoopPlan(grid)
+        })
+    }
+
+    private fun copyCoopPlanToPresets() {
+        val plan = displayedGrid()?.state?.coopPlan ?: return
+        val presetId = PlotLayout.presetId(GreenhouseData.computeNextAvailableId())
+        val copiedPlot = plan.plot.copyWithSteps(GreenhouseLayout.plotId(presetId, 0))
+        val copiedPreset = GreenhouseLayout(id = presetId, name = plan.name, plots = mutableListOf(copiedPlot))
+
+        isPresetCleared = false
+        addPresetLayout(copiedPreset)
+        showDisplay(DisplayMode.Presets)
     }
 
     private fun editAssignedPreset() {
-        val plot = displayedGrid()?.state?.assignedLayout ?: return
-        val parentPreset = GreenhouseData.greenhouseLayoutFor(plot) ?: return
+        val layout = displayedGrid()?.state?.ownPlan?.assignedLayout ?: return
+        val parentPreset = GreenhouseData.greenhouseLayoutFor(layout) ?: return
 
         GreenhouseData.currentPreset = parentPreset
-        shownPlot = plot
+        shownPlot = layout
         isPresetCleared = false
         showDisplay(DisplayMode.Presets)
     }
@@ -2140,23 +2395,99 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         return GreenhouseData.greenhouseGrids.firstOrNull { it.layout === layout }
     }
 
-    private fun assignPresetLayout(layout: PlotLayout?, grid: GreenhouseGrid, noRotate: Boolean) {
-        if (layout == null) {
-            ChatUtils.sendWithPrefix(
-                "No such plan to run on ${grid.layout.displayName()}"
-            )
+    private fun assignPlotToGrid(plot: PlotLayout, grid: GreenhouseGrid, noRotate: Boolean, pairing: PresetMatcher.Pairing? = null) {
+        val ownRunningStepIndex = grid.state.ownPlan.assignedLayout
+            ?.takeIf { plot.hasSteps && GreenhouseData.presetPlotOf(it) === plot }
+            ?.let { plot.stepIndexOf(it) }
+        val (stepIndex, turns) = when {
+            ownRunningStepIndex != null -> ownRunningStepIndex to if (noRotate) 0 else grid.bestRotationFor(plot.steps[ownRunningStepIndex].layout)
+            else -> (pairing ?: PresetMatcher.pairingOf(plot, grid, noRotate)).let { it.stepIndex to it.turns }
+        }
+        FlowRunner.assign(grid, plot, stepIndex, turns, noRotate)
+        FlowRunner.switchRunningPlan(grid, PlanOwner.Mine)
+        GreenhouseData.greenhouseLayoutFor(plot)?.lastApplication?.put(grid.layout.id, plot.id)
+
+        val steps = if (plot.hasSteps) " at step ${stepIndex + 1} of ${plot.steps.size}" else ""
+        ChatUtils.sendWithPrefix("Planner active on ${grid.layout.displayName()} for ${GreenhouseData.fullPlotName(plot)}$steps")
+    }
+
+    private fun scannedGreenhouses(): List<GreenhouseGrid> {
+        val current = GreenhouseData.getCurrentGrid()
+        return GreenhouseData.greenhouseGrids.filter { it.state.lastScanTime != null }.sortedByDescending { it === current }
+    }
+
+    private fun openApplyMenu(event: MouseButtonEvent) {
+        val preset = GreenhouseData.currentPreset ?: run {
+            ChatUtils.sendWithPrefix("No preset to apply.")
             return
         }
-        grid.state.assignedLayout = layout
-        grid.state.noRotateAssignedLayout = noRotate
-        grid.state.planTurns = if (noRotate) 0 else grid.bestRotationFor(layout)
-        grid.state.buildAnnounced = false
-        PlannerNeeds.forgetSentLines(grid)
-        GreenhouseData.regenRender()
-
-        ChatUtils.sendWithPrefix(
-            "Planner active on ${grid.layout.displayName()} for ${GreenhouseData.fullPlotName(layout)}"
+        val greenhouses = scannedGreenhouses()
+        if (greenhouses.isEmpty()) {
+            ChatUtils.sendWithPrefix("No scanned greenhouse to apply ${preset.displayName()} to; enter one first.")
+            return
+        }
+        val pairings = PresetMatcher.bestPairings(preset, greenhouses, lastNoRotate)
+        val shownGreenhouse = GreenhouseData.getCurrentGrid()?.takeIf { it.state.lastScanTime != null }
+        val menu = ApplyPresetContext(
+            event.x.toInt(),
+            event.y.toInt(),
+            preset,
+            pairings,
+            shownPlot,
+            shownGreenhouse,
+            lastNoRotate,
+            this,
+            onApplyAll = { chosen, noRotate -> applyPairings(preset, chosen, noRotate) },
+            onApplySingle = { plot, grid, noRotate ->
+                lastNoRotate = noRotate
+                assignPlotToGrid(plot, grid, noRotate)
+            },
+            onByHand = { noRotate -> openMatchOverlay(preset, greenhouses, noRotate) }
         )
+        menu.init()
+        addContext(menu)
+    }
+
+    private fun applyPairings(preset: GreenhouseLayout, pairings: List<PresetMatcher.Pairing>, noRotate: Boolean, warnsLeftOut: Boolean = true) {
+        lastNoRotate = noRotate
+        val chosen = if (noRotate) pairings.map { PresetMatcher.pairingOf(it.plot, it.grid, noRotate = true) } else pairings
+        chosen.forEach { assignPlotToGrid(it.plot, it.grid, noRotate, it) }
+        val leftOut = preset.plots.filter { plot -> chosen.none { it.plot === plot } }
+        if (warnsLeftOut && leftOut.isNotEmpty()) {
+            ChatUtils.sendWithPrefix("No greenhouse for ${leftOut.joinToString(", ") { preset.plotTitle(it) }}; scan another greenhouse or match plots by hand")
+        }
+    }
+
+    private fun openMatchOverlay(preset: GreenhouseLayout, greenhouses: List<GreenhouseGrid>, noRotate: Boolean) {
+        val remembered = greenhouses.mapNotNull { grid ->
+            preset.plots.find { it.id == preset.lastApplication[grid.layout.id] }?.let { grid to it }
+        }.toMap()
+        val starting = remembered.ifEmpty { PresetMatcher.bestPairings(preset, greenhouses, noRotate).associate { it.grid to it.plot } }
+        addOverlay(MatchPlotsOverlay(width, height, preset, greenhouses, starting, noRotate, this) { pairs, noRotateChosen ->
+            applyPairings(preset, pairs.map { (grid, plot) -> PresetMatcher.pairingOf(plot, grid, noRotateChosen) }, noRotateChosen, warnsLeftOut = false)
+        })
+    }
+
+    private fun openFlowEditor() {
+        val preset = GreenhouseData.currentPreset ?: run {
+            ChatUtils.sendWithPrefix("No preset to edit.")
+            return
+        }
+        val plot = shownPlot ?: run {
+            ChatUtils.sendWithPrefix("No plot shown.")
+            return
+        }
+        addOverlay(PlotFlowEditor(width, height, preset, plot, this) {
+            GreenhouseData.noteUnsavedChange()
+            lastShownStepIndex = lastShownStepIndex.coerceAtMost(plot.steps.lastIndex)
+            GreenhouseData.greenhouseGrids.filter { grid -> grid.state.ownPlan.assignedLayout?.let { assigned -> preset.plotOf(assigned) === plot && plot.stepIndexOf(assigned) == null } == true }
+                .forEach { grid ->
+                    val noRotate = grid.state.ownPlan.noRotateAssignedLayout
+                    val pairing = PresetMatcher.pairingOf(plot, grid, noRotate)
+                    FlowRunner.assign(grid, plot, pairing.stepIndex, pairing.turns, noRotate)
+                }
+            initPresetLayout()
+        })
     }
 
     private fun addPlot() {
@@ -2166,11 +2497,13 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
             return
         }
         shownPlot = shownPreset.addPlot()
+        GreenhouseData.noteUnsavedChange()
         initPresetLayout()
     }
 
     private fun addPresetLayout(preset: GreenhouseLayout) {
         GreenhouseData.presetGrids.add(preset)
+        GreenhouseData.noteUnsavedChange()
         GreenhouseData.currentPreset = preset
         shownPlot = null
         isPresetCleared = false
@@ -2213,6 +2546,8 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
     companion object {
         private var lastDisplay: DisplayMode = DisplayMode.Greenhouses
         private var lastShownPlotIndex: Int = 0
+        private var lastShownStepIndex: Int = 0
+        private var lastNoRotate: Boolean = false
         private val undoStack = ArrayDeque<HistoryStep>()
         private val redoStack = ArrayDeque<HistoryStep>()
         private var warnedMissingGreenhouses: Boolean = false
@@ -2229,7 +2564,14 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         private const val NAME_TOP: Int = 9
         private const val TICK_TIME_LEFT: Int = 10
         private const val TICK_TIME_CENTER_Y: Int = 18
-        private const val TELEPORT_WIDTH: Int = 110
+        private const val STEP_TAB_LENGTH: Int = 22
+        private val CHIP_STRIP_HEIGHT: Int = PlantLabelChips.HEIGHT + Common.UI.SPACING_SMALL * 2 + 2
+        private const val FLOW_BOX_PADDING: Int = 3
+        private val FLOW_BOX_HEIGHT: Int = Minecraft.getInstance().font.lineHeight * 2 + FLOW_BOX_PADDING * 2 + 2
+        private const val BACK_STEP_LABEL: String = "Back a step"
+        private const val SHARE_TO_COOP_LABEL: String = "Share to coop"
+        private const val CLEAR_COOP_PLAN_LABEL: String = "Clear coop plan"
+        private const val CANCEL_LABEL: String = "Cancel"
         private const val PREDICT_LABEL_WIDTH: Int = 22
         private const val UNPLANNED_LINE_HEIGHT: Int = 12
         private const val CONTENTS_ICON_SIZE: Int = 12
@@ -2251,7 +2593,6 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         private const val EMPTY_GRID_ID: String = "preset_none"
         private const val TOGGLE_PLOTS: String = "Plots"
         private const val TOGGLE_PRESETS: String = "Presets"
-        private const val TELEPORT_LABEL: String = "Teleport to Plot"
         private const val UNMARK_PLACED_AWAY: String = "Stand in that greenhouse to unmark placed crops"
         private const val SHELF_VIEW: String = "View"
         private const val SHELF_PREDICT: String = "Prediction"
@@ -2262,6 +2603,8 @@ class GreenhouseScreen : MagicAddonsScreen(Component.literal("Greenhouse Screen"
         private const val CHORUS_LINE: String = "Chorus collision: "
         private const val CHORUS_LINE_BY_THEN: String = "Chorus collision by then: "
         private const val CHORUS_LINE_CALCULATING: String = "Calculating chorus break percentage..."
+        private const val SPAWN_LINE: String = "Likely spawns: "
+        private const val SPAWN_LINE_CALCULATING: String = "Calculating likely spawns..."
         private const val CHORUS_PLAN_WORKING: String = "Working out the break order..."
         private const val CHORUS_PLAN_ENTER: String = "Enter this greenhouse for the break order"
         private const val CHORUS_PLAN_TOOLTIP: String =

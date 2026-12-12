@@ -1,11 +1,14 @@
 package org.magic.magicaddons
 
 import net.fabricmc.api.ClientModInitializer
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents
 import net.fabricmc.fabric.api.client.rendering.v1.PictureInPictureRendererRegistry
 import org.magic.magicaddons.commands.MainCommand
 import org.magic.magicaddons.config.MagicAddonsConfigJsonHandler
 import org.magic.magicaddons.data.handlers.ModFiles
 import org.magic.magicaddons.data.server.GreenhouseDataSync
+import org.magic.magicaddons.features.farming.greenhousePresets.GreenhouseSpawnLog
+import org.magic.magicaddons.features.farming.greenhousePresets.greenhousesState.GreenhouseData
 import org.magic.magicaddons.features.farming.greenhousePresets.greenhousesState.PresetStorage
 import org.magic.magicaddons.data.server.ServerSession
 import org.magic.magicaddons.features.farming.greenhousePresets.shrunkPlants.ShorterCaneCrops
@@ -32,13 +35,8 @@ class MagicAddons : ClientModInitializer {
         ScreenUtil.register()
 
         // the gui only draws picture-in-picture states it was handed a renderer for at startup
-        //? if >=26.2 {
-        /*PictureInPictureRendererRegistry.register { CropPreviewRenderer() }
+        PictureInPictureRendererRegistry.register { CropPreviewRenderer() }
         PictureInPictureRendererRegistry.register { ItemIconRenderer() }
-        *///?} else {
-        PictureInPictureRendererRegistry.register { CropPreviewRenderer(it.bufferSource()) }
-        PictureInPictureRendererRegistry.register { ItemIconRenderer(it.bufferSource()) }
-        //?}
         MainCommand
         GreenhouseKey
         HudEditorKey
@@ -46,11 +44,13 @@ class MagicAddons : ClientModInitializer {
         MarkerRenderer
         ModFiles.init()
         PresetStorage.loadPresets()
+        ClientLifecycleEvents.CLIENT_STOPPING.register { GreenhouseData.saveForThisNetwork() }
         SystemFonts.init()
         ShorterCaneCrops.init()
         VersionChecker
         ServerSession.init()
         GreenhouseDataSync.init()
+        GreenhouseSpawnLog.init()
 
 
         if (!MagicAddonsConfigJsonHandler.load()){

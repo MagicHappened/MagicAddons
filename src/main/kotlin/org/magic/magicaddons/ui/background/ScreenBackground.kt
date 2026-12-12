@@ -8,8 +8,7 @@ import org.magic.magicaddons.data.config.ActionSetting
 import org.magic.magicaddons.data.handlers.ModFiles
 import org.magic.magicaddons.features.customization.Customization
 import org.magic.magicaddons.util.ChatUtils
-import org.lwjgl.util.tinyfd.TinyFileDialogs
-import net.minecraft.util.Util
+import org.magic.magicaddons.util.compat.McCompat
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
@@ -81,7 +80,7 @@ object ScreenBackground {
     fun openPictureFolder() {
         runCatching {
             picturesFolder.toPath().createDirectories()
-            Util.getPlatform().openPath(picturesFolder.toPath())
+            McCompat.openPath(picturesFolder.toPath())
         }.onFailure {
             Common.LOGGER.warn("Could not open the backgrounds folder", it)
             ChatUtils.sendWithPrefix("Could not open that folder.")
@@ -306,17 +305,9 @@ object ScreenBackground {
     }
 
     fun choosePictureFile(setting: ActionSetting) {
-        Thread({
-            val picked = TinyFileDialogs.tinyfd_openFileDialog(
-                "Choose a background image",
-                "",
-                null,
-                "png, jpg, gif",
-                false
-            ) ?: return@Thread
-
-            Minecraft.getInstance().execute { copyPictureIntoFolder(File(picked), setting) }
-        }, "MagicAddons background picker").start()
+        McCompat.chooseImageFile("Choose a background image") { picked ->
+            Minecraft.getInstance().execute { copyPictureIntoFolder(picked, setting) }
+        }
     }
 
     fun saveLinkPicture() {

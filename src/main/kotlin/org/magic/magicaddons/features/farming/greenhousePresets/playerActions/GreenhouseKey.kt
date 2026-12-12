@@ -7,7 +7,6 @@ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper
 import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
 import net.minecraft.resources.Identifier
-import org.lwjgl.glfw.GLFW
 import org.magic.magicaddons.Common
 import org.magic.magicaddons.ui.screens.GreenhouseScreen
 import org.magic.magicaddons.util.SBLocation
@@ -18,7 +17,7 @@ import org.magic.magicaddons.features.farming.greenhousePresets.GreenhousePreset
 object GreenhouseKey {
 
     private val greenhouseScreenKey = KeyMappingHelper.registerKeyMapping(
-        KeyMapping("key.magicaddons.greenhouse", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_G, Common.KEY_CATEGORY)
+        KeyMapping("key.magicaddons.greenhouse", InputConstants.KEY_G, Common.KEY_CATEGORY)
     )
 
     @EventHandler

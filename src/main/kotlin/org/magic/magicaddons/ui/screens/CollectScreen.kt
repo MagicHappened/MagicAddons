@@ -1,10 +1,10 @@
 package org.magic.magicaddons.ui.screens
 
+import com.mojang.blaze3d.platform.InputConstants
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
-import org.lwjgl.glfw.GLFW
 import org.magic.magicaddons.Common
 import org.magic.magicaddons.commands.debug.CropCollector
 import org.magic.magicaddons.ui.widgets.CheckboxWidget
@@ -182,7 +182,7 @@ class CollectScreen : MagicAddonsScreen(Component.literal("Crop Collection"), "t
     }
 
     override fun onKeyPressed(event: KeyEvent): Boolean {
-        if (event.key() == GLFW.GLFW_KEY_G) {
+        if (event.key() == InputConstants.KEY_G) {
             onClose()
             return true
         }

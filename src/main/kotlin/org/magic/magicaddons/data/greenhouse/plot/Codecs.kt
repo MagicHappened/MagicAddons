@@ -3,6 +3,7 @@ package org.magic.magicaddons.data.greenhouse.plot
 import com.mojang.datafixers.util.Either
 import org.magic.magicaddons.data.greenhouse.plot.GreenhouseGrid.GridState
 import com.mojang.serialization.Codec
+import com.mojang.serialization.MapCodec
 import com.mojang.serialization.codecs.RecordCodecBuilder
 import java.time.Instant
 import java.util.*
@@ -12,10 +13,11 @@ import net.minecraft.world.level.block.Blocks
 import org.magic.magicaddons.data.greenhouse.crops.*
 import org.magic.magicaddons.data.greenhouse.crops.PlantStage.Estimated
 import org.magic.magicaddons.data.greenhouse.crops.PlantStage.Known
+import org.magic.magicaddons.features.farming.greenhousePresets.warnings.ChorusCollision
 
 object Codecs {
-    val GREENHOUSE_LAYOUT_CODEC: Codec<PlotLayout> by lazy {
-        RecordCodecBuilder.create { instance ->
+    private val PLAIN_LAYOUT_CODEC: MapCodec<PlotLayout> by lazy {
+        RecordCodecBuilder.mapCodec { instance ->
             instance.group(
                 Codec.STRING.fieldOf("layout_id").forGetter { it.id },
 
@@ -39,9 +41,123 @@ object Codecs {
                 PlotLayout(
                     id = id,
                     name = nameOpt.orElse(null),
-                    slots = slots,
-                    plants = elements.toMutableList()
+                    slots = slots.take(MAX_GRID_CELLS)
+                ).also { layout ->
+                    elements.take(MAX_GRID_CELLS).forEach { plant ->
+                        val slot = layout.getSlot(plant.slot.x, plant.slot.y)
+                        if (slot == null) {
+                            layout.plants.add(plant)
+                            return@forEach
+                        }
+                        slot.mark = plant.slot.mark
+                        layout.plants.add(plant.copyForPrediction(slot))
+                    }
+                }
+            }
+        }
+    }
+
+    private class StoredCondition(val kind: String, val crop: String, val amount: Int)
+
+    private class StoredStep(
+        val label: Optional<String>,
+        val exits: List<List<StoredCondition>>,
+        val fullClear: Boolean,
+        val keepIdentical: Boolean,
+        val inputSpawns: String,
+        val layout: Optional<PlotLayout>
+    )
+
+    private class StoredFlow(val loop: Boolean, val steps: List<StoredStep>)
+
+    private const val KIND_SPAWNED: String = "spawned"
+    private const val KIND_STAGE: String = "stage"
+    private const val KIND_HARVESTED: String = "harvested"
+
+    private val STORED_CONDITION_CODEC: Codec<StoredCondition> by lazy {
+        RecordCodecBuilder.create { instance ->
+            instance.group(
+                Codec.STRING.fieldOf("kind").forGetter { it.kind },
+                Codec.STRING.fieldOf("crop").forGetter { it.crop },
+                Codec.INT.fieldOf("amount").forGetter { it.amount }
+            ).apply(instance, ::StoredCondition)
+        }
+    }
+
+    private val STORED_STEP_CODEC: Codec<StoredStep> by lazy {
+        RecordCodecBuilder.create { instance ->
+            instance.group(
+                Codec.STRING.optionalFieldOf("label").forGetter { it.label },
+                STORED_CONDITION_CODEC.listOf().listOf().optionalFieldOf("exits", emptyList()).forGetter { it.exits },
+                Codec.BOOL.optionalFieldOf("full_clear", false).forGetter { it.fullClear },
+                Codec.BOOL.optionalFieldOf("keep_identical", true).forGetter { it.keepIdentical },
+                Codec.STRING.optionalFieldOf("input_spawns", InputSpawns.Keep.name).forGetter { it.inputSpawns },
+                PLAIN_LAYOUT_CODEC.codec().optionalFieldOf("layout").forGetter { it.layout }
+            ).apply(instance, ::StoredStep)
+        }
+    }
+
+    private val STORED_FLOW_CODEC: Codec<StoredFlow> by lazy {
+        RecordCodecBuilder.create { instance ->
+            instance.group(
+                Codec.BOOL.optionalFieldOf("loop", false).forGetter { it.loop },
+                STORED_STEP_CODEC.listOf().fieldOf("steps").forGetter { it.steps }
+            ).apply(instance, ::StoredFlow)
+        }
+    }
+
+    private fun storedConditionOf(condition: ExitCondition): StoredCondition = when (condition) {
+        is ExitCondition.MutationSpawned -> StoredCondition(KIND_SPAWNED, condition.crop.name, condition.count)
+        is ExitCondition.HighestStageAtLeast -> StoredCondition(KIND_STAGE, condition.crop.name, condition.stage)
+        is ExitCondition.MutationHarvested -> StoredCondition(KIND_HARVESTED, condition.crop.name, condition.count)
+    }
+
+    private fun conditionOf(stored: StoredCondition): ExitCondition? {
+        val crop = CropRegistry.findByIdOrNameIgnoringCase(stored.crop) ?: return null
+        return when (stored.kind) {
+            KIND_SPAWNED -> ExitCondition.MutationSpawned(crop, stored.amount)
+            KIND_STAGE -> ExitCondition.HighestStageAtLeast(crop, stored.amount)
+            KIND_HARVESTED -> ExitCondition.MutationHarvested(crop, stored.amount)
+            else -> null
+        }
+    }
+
+    private fun storedFlowOf(flow: PlotFlow): StoredFlow = StoredFlow(flow.loop, flow.steps.mapIndexed { index, step ->
+        StoredStep(
+            label = Optional.ofNullable(step.label),
+            exits = step.exits.map { exit -> exit.conditions.map(::storedConditionOf) },
+            fullClear = step.policies.fullClear,
+            keepIdentical = step.policies.keepIdentical,
+            inputSpawns = step.policies.inputSpawns.name,
+            layout = if (index == 0) Optional.empty() else Optional.of(step.layout)
+        )
+    })
+
+    private fun plotFlowOf(stored: StoredFlow, plot: PlotLayout): PlotFlow? {
+        val steps = stored.steps.mapIndexedNotNull { index, step ->
+            val layout = if (index == 0) plot else step.layout.orElse(null) ?: return@mapIndexedNotNull null
+            FlowStep(
+                label = step.label.orElse(null),
+                layout = layout,
+                exits = step.exits.map { conditions -> StepExit(conditions.mapNotNull(::conditionOf)) },
+                policies = StepPolicies(
+                    fullClear = step.fullClear,
+                    keepIdentical = step.keepIdentical,
+                    inputSpawns = InputSpawns.entries.firstOrNull { it.name == step.inputSpawns } ?: InputSpawns.Keep
                 )
+            )
+        }
+        if (steps.size < 2) return null
+        return PlotFlow(stored.loop, steps.toMutableList())
+    }
+
+    val GREENHOUSE_LAYOUT_CODEC: Codec<PlotLayout> by lazy {
+        RecordCodecBuilder.create { instance ->
+            instance.group(
+                PLAIN_LAYOUT_CODEC.forGetter { it },
+                STORED_FLOW_CODEC.optionalFieldOf("flow").forGetter { Optional.ofNullable(it.flow?.let(::storedFlowOf)) }
+            ).apply(instance) { layout, flow ->
+                layout.also { it.flow = flow.orElse(null)?.let { stored -> plotFlowOf(stored, it) } }
             }
         }
     }
@@ -51,9 +167,10 @@ object Codecs {
             instance.group(
                 Codec.STRING.fieldOf("preset_id").forGetter { it.id },
                 Codec.STRING.optionalFieldOf("preset_name").forGetter { Optional.ofNullable(it.name) },
-                GREENHOUSE_LAYOUT_CODEC.listOf().fieldOf("plots").forGetter { it.plots }
-            ).apply(instance) { id, nameOpt, plots ->
-                GreenhouseLayout(id, nameOpt.orElse(null), plots.toMutableList())
+                GREENHOUSE_LAYOUT_CODEC.listOf().fieldOf("plots").forGetter { it.plots },
+                Codec.unboundedMap(Codec.STRING, Codec.STRING).optionalFieldOf("last_application", emptyMap()).forGetter { it.lastApplication }
+            ).apply(instance) { id, nameOpt, plots, lastApplication ->
+                GreenhouseLayout(id, nameOpt.orElse(null), plots.toMutableList()).also { it.lastApplication.putAll(lastApplication) }
             }
         }
 
@@ -241,42 +358,176 @@ object Codecs {
             Codec.INT.optionalFieldOf("draw_size", 0).forGetter { it.drawCandidateCount }
         ).apply(instance) { x, y, crop, contributors, createdAt, isInEveryDiagnosis, minimumCount, isCountExact, maximumCount, drawGroupId, drawCreditedCount, drawCandidateCount ->
             UncertainSpawns(
-                x, y, crop, contributors.mapNotNull(::slotOf).toSet(), createdAt, isInEveryDiagnosis, minimumCount, isCountExact,
+                x, y, crop, contributors.take(MAX_GRID_CELLS).mapNotNull(::slotOf).toSet(), createdAt, isInEveryDiagnosis, minimumCount, isCountExact,
                 maximumCount.orElse(null), drawGroupId.orElse(null), drawCreditedCount, drawCandidateCount
             )
         }
     }
 
-    val GRID_STATE_CODEC: Codec<GridState> by lazy {
+    private const val MAX_GRID_CELLS: Int = GREENHOUSE_SIZE * GREENHOUSE_SIZE
+
+    private const val MAX_STORED_HARVEST_CROPS: Int = 64
+
+    private val HARVEST_COUNTS_CODEC: Codec<Map<String, Int>> by lazy { Codec.unboundedMap(Codec.STRING, Codec.INT) }
+
+    private val STEP_SNAPSHOT_CODEC: Codec<GridState.StepSnapshot> by lazy {
         RecordCodecBuilder.create { instance ->
+            instance.group(
+                Codec.STRING.fieldOf("layout_id").forGetter { it.layoutId },
+                Codec.LONG.optionalFieldOf("started_at").forGetter { Optional.ofNullable(it.startedAt) },
+                HARVEST_COUNTS_CODEC.optionalFieldOf("harvested", emptyMap()).forGetter { it.harvested }
+            ).apply(instance) { layoutId, startedAt, harvested ->
+                GridState.StepSnapshot(layoutId, startedAt.orElse(null), harvested.entries.take(MAX_STORED_HARVEST_CROPS).associate { it.key to it.value })
+            }
+        }
+    }
+
+    private val GRID_STATE_FIELDS: MapCodec<GridState> by lazy {
+        RecordCodecBuilder.mapCodec { instance ->
             instance.group(
                 Codec.LONG.optionalFieldOf("lastUpdateTimestamp").forGetter {
                     Optional.ofNullable(it.lastScanTime?.toEpochMilli())
                 },
                 Codec.STRING.optionalFieldOf("assigned_layout_id").forGetter {
-                    Optional.ofNullable(it.assignedLayout?.id)
+                    Optional.ofNullable(it.ownPlan.assignedLayout?.id)
                 },
-                Codec.INT.optionalFieldOf("plan_turns", 0).forGetter { it.planTurns },
-                Codec.BOOL.optionalFieldOf("no_rotate_assigned_layout", false).forGetter { it.noRotateAssignedLayout },
+                Codec.INT.optionalFieldOf("plan_turns", 0).forGetter { it.ownPlan.planTurns },
+                Codec.BOOL.optionalFieldOf("no_rotate_assigned_layout", false).forGetter { it.ownPlan.noRotateAssignedLayout },
                 Codec.INT.optionalFieldOf("ticks_since_last_scan", 0).forGetter { it.ticksSinceLastScan },
                 Codec.DOUBLE.listOf().optionalFieldOf("chorus_loss_chance_by_tick").forGetter {
                     Optional.ofNullable(it.chorusLossChanceByTick?.toList())
                 },
                 UNCERTAIN_SPAWNS_CODEC.listOf().optionalFieldOf("blind_spawns", emptyList()).forGetter { it.uncertainSpawns },
                 Codec.LONG.optionalFieldOf("last_changed_at").forGetter { Optional.ofNullable(it.lastChangedAt) },
-                Codec.INT.optionalFieldOf("predict_ticks", 0).forGetter { it.predictTicks }
-            ).apply(instance) { lastUpdate, assignedLayout, planTurns, noRotateAssignedLayout, ticksSinceLastScan, chorusLossChances, uncertainSpawns, lastChangedAt, predictTicks ->
+                Codec.INT.optionalFieldOf("predict_ticks", 0).forGetter { it.predictTicks },
+                Codec.DOUBLE.listOf().listOf().optionalFieldOf("spawn_chance_by_tick", emptyList()).forGetter {
+                    it.spawnChances?.storedRows().orEmpty()
+                },
+                Codec.STRING.listOf().optionalFieldOf("spawn_crops", emptyList()).forGetter { it.spawnChances?.crops.orEmpty() },
+                Codec.LONG.optionalFieldOf("step_started_at").forGetter { Optional.ofNullable(it.ownPlan.stepStartedAt) },
+                HARVEST_COUNTS_CODEC.optionalFieldOf("harvested_this_step", emptyMap()).forGetter { it.ownPlan.harvestedThisStep },
+                STEP_SNAPSHOT_CODEC.optionalFieldOf("previous_step").forGetter { Optional.ofNullable(it.ownPlan.previousStep) },
+                Codec.STRING.listOf().optionalFieldOf("clear_marked", emptyList()).forGetter { it.ownPlan.clearMarked.toList() }
+            ).apply(instance) { lastUpdate, assignedLayout, planTurns, noRotateAssignedLayout, ticksSinceLastScan, chorusLossChances, uncertainSpawns, lastChangedAt, predictTicks, spawnChanceRows, spawnCrops, stepStartedAt, harvestedThisStep, previousStep, clearMarked ->
                 GridState(
                     lastScanTime = lastUpdate.orElse(null)?.let { Instant.ofEpochMilli(it) },
-                    planTurns = planTurns,
-                    noRotateAssignedLayout = noRotateAssignedLayout,
                     ticksSinceLastScan = ticksSinceLastScan
                 ).also {
                     it.assignedLayoutId = assignedLayout.orElse(null)
-                    it.chorusLossChanceByTick = chorusLossChances.orElse(null)?.toDoubleArray()
-                    it.uncertainSpawns += uncertainSpawns
+                    it.chorusLossChanceByTick = chorusLossChances.orElse(null)?.take(ChorusCollision.RISK_HORIZON_TICKS)?.toDoubleArray()
+                    it.uncertainSpawns += uncertainSpawns.take(MAX_GRID_CELLS)
                     it.lastChangedAt = lastChangedAt.orElse(null)
                     it.predictTicks = predictTicks
+                    it.spawnChances = PlotPrediction.SpawnChances.fromStoredRows(spawnChanceRows, spawnCrops)
+                    with(it.ownPlan) {
+                        this.planTurns = planTurns
+                        this.noRotateAssignedLayout = noRotateAssignedLayout
+                        this.stepStartedAt = stepStartedAt.orElse(null)
+                        harvestedThisStep.entries.take(MAX_STORED_HARVEST_CROPS).forEach { (cropName, count) -> this.harvestedThisStep[cropName] = count }
+                        this.previousStep = previousStep.orElse(null)
+                        this.clearMarked.addAll(clearMarked.take(MAX_GRID_CELLS))
+                    }
+                }
+            }
+        }
+    }
+
+    val GRID_STATE_CODEC: Codec<GridState> by lazy { GRID_STATE_FIELDS.codec() }
+
+    private val SAVED_GRID_STATE_CODEC: Codec<GridState> by lazy {
+        RecordCodecBuilder.create { instance ->
+            instance.group(
+                GRID_STATE_FIELDS.forGetter { it },
+                Codec.STRING.optionalFieldOf("runs").forGetter { state ->
+                    Optional.ofNullable(state.runs.takeIf { it == PlanOwner.Coop }?.storedName)
+                }
+            ).apply(instance) { state, runs -> state.also { it.runs = PlanOwner.ofStoredName(runs.orElse(null)) } }
+        }
+    }
+
+    private class StoredCoopPlan(
+        val code: String,
+        val plot: Int,
+        val name: String,
+        val stepLabels: List<String>,
+        val sharedBy: Optional<String>,
+        val sharedAt: Long,
+        val version: Int,
+        val step: Int,
+        val stepStartedAt: Long,
+        val stepChangedBy: Optional<String>,
+        val stepChange: Optional<String>,
+        val harvested: Map<String, Int>
+    )
+
+    private val STORED_COOP_PLAN_CODEC: Codec<StoredCoopPlan> by lazy {
+        RecordCodecBuilder.create { instance ->
+            instance.group(
+                Codec.STRING.fieldOf("code").forGetter { it.code },
+                Codec.INT.fieldOf("plot").forGetter { it.plot },
+                Codec.STRING.fieldOf("name").forGetter { it.name },
+                Codec.STRING.listOf().fieldOf("step_labels").forGetter { it.stepLabels },
+                Codec.STRING.optionalFieldOf("shared_by").forGetter { it.sharedBy },
+                Codec.LONG.fieldOf("shared_at").forGetter { it.sharedAt },
+                Codec.INT.fieldOf("version").forGetter { it.version },
+                Codec.INT.fieldOf("step").forGetter { it.step },
+                Codec.LONG.fieldOf("step_started_at").forGetter { it.stepStartedAt },
+                Codec.STRING.optionalFieldOf("step_changed_by").forGetter { it.stepChangedBy },
+                Codec.STRING.optionalFieldOf("step_change").forGetter { it.stepChange },
+                HARVEST_COUNTS_CODEC.optionalFieldOf("harvested", emptyMap()).forGetter { it.harvested }
+            ).apply(instance, ::StoredCoopPlan)
+        }
+    }
+
+    private fun storedCoopPlanOf(plan: CoopPlan): StoredCoopPlan = StoredCoopPlan(
+        code = plan.code,
+        plot = plan.plotIndex,
+        name = plan.name,
+        stepLabels = plan.stepLabels,
+        sharedBy = Optional.ofNullable(plan.sharedBy),
+        sharedAt = plan.sharedAt,
+        version = plan.version,
+        step = plan.stepIndex + 1,
+        stepStartedAt = plan.progress.stepStartedAt ?: plan.sharedAt,
+        stepChangedBy = Optional.ofNullable(plan.stepChangedBy),
+        stepChange = Optional.ofNullable(plan.stepChange?.storedName),
+        harvested = plan.progress.harvestedThisStep.toMap()
+    )
+
+    private fun coopPlanOf(stored: StoredCoopPlan, grid: GreenhouseGrid): CoopPlan? {
+        val plan = CoopPlan.decodedOrNull(
+            plotId = grid.layout.id,
+            code = stored.code,
+            plotIndex = stored.plot,
+            name = stored.name,
+            stepLabels = stored.stepLabels,
+            sharedBy = stored.sharedBy.orElse(null),
+            sharedAt = stored.sharedAt,
+            version = stored.version,
+            stepNumber = stored.step,
+            stepStartedAt = stored.stepStartedAt,
+            stepChangedBy = stored.stepChangedBy.orElse(null),
+            stepChange = StepChange.ofStoredName(stored.stepChange.orElse(null)),
+            fallbackStepIndexOf = null
+        ) ?: return null
+        plan.progress.harvestedThisStep.putAll(CoopPlan.harvestCountsOf(stored.harvested))
+        plan.ownHarvestedInCoopTotals = null
+        plan.progress.planTurns = plan.progress.assignedLayout?.let { grid.bestRotationFor(it) } ?: 0
+        return plan
+    }
+
+    val SAVED_GREENHOUSE_CODEC: Codec<GreenhouseGrid> by lazy {
+        RecordCodecBuilder.create { instance ->
+            instance.group(
+                SAVED_GRID_STATE_CODEC.fieldOf("state").forGetter { it.state },
+                GREENHOUSE_LAYOUT_CODEC.fieldOf("layout").forGetter { it.layout },
+                STORED_COOP_PLAN_CODEC.optionalFieldOf("coop_plan").forGetter { grid ->
+                    Optional.ofNullable(grid.state.coopPlan?.let(::storedCoopPlanOf))
+                }
+            ).apply(instance) { state, layout, storedCoopPlan ->
+                GreenhouseGrid(state, layout).also { grid ->
+                    grid.state.coopPlan = storedCoopPlan.orElse(null)?.let { coopPlanOf(it, grid) }
+                    if (storedCoopPlan.isPresent && grid.state.coopPlan == null) grid.state.runs = PlanOwner.Mine
                 }
             }
         }

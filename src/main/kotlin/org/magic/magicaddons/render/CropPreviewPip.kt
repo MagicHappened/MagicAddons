@@ -5,18 +5,14 @@ import com.mojang.blaze3d.vertex.PoseStack
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.navigation.ScreenRectangle
 import net.minecraft.client.gui.render.pip.PictureInPictureRenderer
-//? if >=26.2 {
-/*import net.minecraft.client.renderer.SubmitNodeCollector
-*///?} else {
-import net.minecraft.client.renderer.MultiBufferSource
-//?}
+import net.minecraft.client.renderer.SubmitNodeCollector
 import net.minecraft.client.renderer.entity.state.EntityRenderState
 import net.minecraft.client.renderer.state.gui.pip.PictureInPictureRenderState
 import net.minecraft.client.renderer.state.level.CameraRenderState
 import net.minecraft.core.BlockPos
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.phys.Vec3
-import org.joml.Quaternionf
+import org.joml.Matrix4f
 
 data class StandInScene(
     val state: EntityRenderState,
@@ -50,13 +46,7 @@ data class CropPreviewRenderState(
         PictureInPictureRenderState.getBounds(bX0, bY0, bX1, bY1, scissor)
 }
 
-//? if >=26.2 {
-/*class CropPreviewRenderer : PictureInPictureRenderer<CropPreviewRenderState>() {
-*///?} else {
-class CropPreviewRenderer(
-    bufferSource: MultiBufferSource.BufferSource
-) : PictureInPictureRenderer<CropPreviewRenderState>(bufferSource) {
-//?}
+class CropPreviewRenderer : PictureInPictureRenderer<CropPreviewRenderState>() {
 
     override fun getRenderStateClass(): Class<CropPreviewRenderState> =
         CropPreviewRenderState::class.java
@@ -65,30 +55,15 @@ class CropPreviewRenderer(
 
     override fun getTranslateY(height: Int, guiScale: Int): Float = height / 2f
 
-    //? if >=26.2 {
-    /*override fun renderToTexture(
+    override fun renderToTexture(
         state: CropPreviewRenderState,
         poseStack: PoseStack,
         collector: SubmitNodeCollector
     ) {
         Minecraft.getInstance().gameRenderer.lighting().setupFor(Lighting.Entry.ENTITY_IN_UI)
-    *///?} else {
-    override fun renderToTexture(
-        state: CropPreviewRenderState,
-        poseStack: PoseStack
-    ) {
-        val gameRenderer = Minecraft.getInstance().gameRenderer
-
-        gameRenderer.lighting.setupFor(Lighting.Entry.ENTITY_IN_UI)
-
-        // 26.1.2's gui hands out no collector here, so the scene goes through the game's own submit
-        // node storage, as vanilla's entity preview does
-        val features = gameRenderer.featureRenderDispatcher
-        val collector = features.submitNodeStorage
-    //?}
 
         poseStack.mulPose(
-            Quaternionf()
+            Matrix4f()
                 .rotationZ(Math.PI.toFloat())
                 .rotateX(Math.toRadians(state.pitchDeg.toDouble()).toFloat())
                 .rotateY(Math.toRadians(state.yawDeg.toDouble()).toFloat())
@@ -105,8 +80,5 @@ class CropPreviewRenderer(
             dispatcher.submit(stand.state, camera, stand.x, stand.y, stand.z, poseStack, collector)
         }
 
-        //? if <26.2 {
-        features.renderAllFeatures()
-        //?}
     }
 }

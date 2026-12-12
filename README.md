@@ -1,7 +1,7 @@
 # MagicAddons
 
 MagicAddons is a Fabric mod for Hypixel SkyBlock, currently has a lot of greenhouse features, with some other ones. 
-It runs on Minecraft 26.1.2 and 26.2, and will update as Hypixel updates to newer versions.
+It supports Minecraft 26.2 and 26.3, and will update as Hypixel updates to newer versions.
 
 ## Greenhouse
 
@@ -20,9 +20,11 @@ It runs on Minecraft 26.1.2 and 26.2, and will update as Hypixel updates to newe
   with a break order telling you which chorus to harvest or break to get under the loss you accept.
 - **Break Protection**: blocks breaking mutations under a fortune threshold, while pest debuff is active, before
   they are harvestable, or young chorus outside the suggested break order.
-- **Reminders**: ready to harvest, water, decay, Snoozling asleep, Noctilume time, Fleshtrap meat,
-  Thunderling charge, Glasscorn reset and Chorus collision, before and at the growth tick, for other
-  profiles too.
+- **Flows**: import a skyshards flows file, put its steps on a preset plot, apply a whole preset to your
+  greenhouses in with the picker menu, and each plot moves through its steps automatically via the conditions set.
+- **Reminders**: ready to harvest, likely spawns of single stage mutations, water, decay, Snoozling asleep,
+  Noctilume time, Fleshtrap meat, Thunderling charge, Glasscorn reset and Chorus collision, before and at
+  the growth tick, for other profiles too.
 - **Growth tick timer and HUD**: set your garden upgrades once and the HUD shows the next tick.
 - **Crop Preview** (`/ma gh preview`): a preview of how each crop looks at each stage.
 - **Shorter Cane Crops**: Sugar Cane and Magic Jellybean drawn as their bottom block, growth stage above.
@@ -30,7 +32,7 @@ It runs on Minecraft 26.1.2 and 26.2, and will update as Hypixel updates to newe
 
 ## Discord Reminders and Coop
 
-These need **Connect to MagicAddons Server** and **Discord integration**, both off by default. Install the
+These require **Connect to MagicAddons Server** and **Discord integration** to function, both off by default. Install the
 [MagicAddons Discord app](https://discord.com/oauth2/authorize?client_id=1554839668313427968), then link
 with `/ma link` in game and `/link` in Discord.
 
@@ -40,7 +42,7 @@ with `/ma link` in game and `/link` in Discord.
 - **Greenhouse Coop**: coop members running the mod share their plots, and the Greenhouse Coop setting
   decides how reminders behave while a coop member is online.
 
-What the server stores and how to delete it is in the [privacy policy](PRIVACY.md). `/unlink` in Discord
+What the server stores and how to delete it is in the [privacy policy](https://magichappened.github.io/MagicAddons/privacy/). `/unlink` in Discord
 or `/ma privacy DeleteMe` in game deletes everything.
 
 ## Other features
@@ -72,6 +74,11 @@ or `/ma privacy DeleteMe` in game deletes everything.
 - `/ma safari` for the Safari Helper.
 - `/ma link` links your Discord account; `/ma privacy DeleteMe` deletes your server data.
 - `/ma version` shows the running version and whether a newer one exists.
+
+## Credits
+
+- [SkyShards](https://greenhouse.skyshards.com) for the design idea of greenhouse flows, which was adapted into
+  the plot steps here.
 
 ## Extension features
 

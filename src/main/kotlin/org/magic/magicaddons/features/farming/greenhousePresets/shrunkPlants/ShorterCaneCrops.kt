@@ -203,7 +203,7 @@ object ShorterCaneCrops {
                 stageLabel.position.y - camera.pos.y,
                 stageLabel.position.z - camera.pos.z
             )
-            RenderCompat.submitNameTag(collector, poseStack, stageLabel.text, camera.pos.distanceToSqr(stageLabel.position), camera)
+            RenderCompat.submitNameTag(collector, poseStack, stageLabel.text, camera)
             poseStack.popPose()
         }
     }

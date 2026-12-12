@@ -15,6 +15,7 @@ import org.magic.magicaddons.data.greenhouse.crops.*
 import org.magic.magicaddons.data.greenhouse.crops.definitions.misc.DeadPlant
 import org.magic.magicaddons.features.farming.greenhousePresets.greenhousesState.GreenhouseTickTime
 import org.magic.magicaddons.features.farming.greenhousePresets.warnings.ChorusCollision
+import org.magic.magicaddons.features.farming.greenhousePresets.warnings.LikelySpawns
 import org.magic.magicaddons.util.getBuildableArea
 import tech.thatgravyboat.skyblockapi.api.profile.garden.Plot
 import tech.thatgravyboat.skyblockapi.api.profile.garden.PlotAPI
@@ -65,7 +66,7 @@ class GreenhouseGrid(
     }
 
     class PlotConfiguration(val plants: Int, val clashingCropSlots: Int, val soil: Int) : Comparable<PlotConfiguration> {
-        private val score: Int get() = plants * MATCHED_PLANT_SCORE - clashingCropSlots
+        val score: Int get() = plants * MATCHED_PLANT_SCORE - clashingCropSlots
 
         override fun compareTo(other: PlotConfiguration): Int =
             compareValuesBy(this, other, { it.score }, { it.soil })
@@ -851,7 +852,6 @@ class GreenhouseGrid(
             plant.growthStage = PlantStage.Known(plant.cropDef.stagePlacedAt)
         }
 
-        /** a mutation is placed with a look no grown stage has */
         private fun placedThisSession(
             origin: BlockPos,
             soil: Block,
@@ -936,18 +936,86 @@ class GreenhouseGrid(
         }
     }
 
+    class PlanProgress {
+        var assignedLayout: PlotLayout? = null
+
+        var planTurns: Int = 0
+
+        var noRotateAssignedLayout: Boolean = false
+
+        var buildAnnounced: Boolean = false
+
+        var stepStartedAt: Long? = null
+
+        val harvestedThisStep: MutableMap<String, Int> = mutableMapOf()
+
+        var previousStep: GridState.StepSnapshot? = null
+
+        val clearMarked: MutableSet<String> = mutableSetOf()
+    }
+
     data class GridState(
         var lastScanTime: Instant? = null,
         var needsRescan: Boolean = false,
-        var assignedLayout: PlotLayout? = null,
         var scanned: Boolean = false,
-        var ticksSinceLastScan: Int = 0,
-        var buildAnnounced: Boolean = false,
-        /** quarter turns the assigned layout is laid with */
-        var planTurns: Int = 0,
-        var noRotateAssignedLayout: Boolean = false
+        var ticksSinceLastScan: Int = 0
     ) {
-        /** read from disk, resolved once the presets load */
+        val ownPlan: PlanProgress = PlanProgress()
+
+        var runs: PlanOwner = PlanOwner.Mine
+
+        var coopPlan: CoopPlan? = null
+
+        private val emptyCoopSlotPlan: PlanProgress = PlanProgress()
+
+        val isFollowingCoopPlan: Boolean
+            get() = runs == PlanOwner.Coop && coopPlan != null
+
+        val runningPlan: PlanProgress
+            get() = if (runs == PlanOwner.Coop) coopPlan?.progress ?: emptyCoopSlotPlan else ownPlan
+
+        var assignedLayout: PlotLayout?
+            get() = runningPlan.assignedLayout
+            set(value) {
+                runningPlan.assignedLayout = value
+            }
+
+        var planTurns: Int
+            get() = runningPlan.planTurns
+            set(value) {
+                runningPlan.planTurns = value
+            }
+
+        var noRotateAssignedLayout: Boolean
+            get() = runningPlan.noRotateAssignedLayout
+            set(value) {
+                runningPlan.noRotateAssignedLayout = value
+            }
+
+        var buildAnnounced: Boolean
+            get() = runningPlan.buildAnnounced
+            set(value) {
+                runningPlan.buildAnnounced = value
+            }
+
+        var stepStartedAt: Long?
+            get() = runningPlan.stepStartedAt
+            set(value) {
+                runningPlan.stepStartedAt = value
+            }
+
+        val harvestedThisStep: MutableMap<String, Int>
+            get() = runningPlan.harvestedThisStep
+
+        var previousStep: StepSnapshot?
+            get() = runningPlan.previousStep
+            set(value) {
+                runningPlan.previousStep = value
+            }
+
+        val clearMarked: MutableSet<String>
+            get() = runningPlan.clearMarked
+
         var assignedLayoutId: String? = null
 
         var glasscornsReset: Int = 0
@@ -970,6 +1038,18 @@ class GreenhouseGrid(
 
         var chorusRiskCalculation: ChorusCollision.Calculation? = null
 
+        var spawnChances: PlotPrediction.SpawnChances? = null
+
+        var spawnChanceCalculation: LikelySpawns.Calculation<PlotPrediction.SpawnChances>? = null
+
+        var exitCropSpawnChances: Map<String, PlotPrediction.SpawnChances>? = null
+
+        var exitCropSpawnCalculation: LikelySpawns.Calculation<Map<String, PlotPrediction.SpawnChances>>? = null
+
+        class StepSnapshot(val layoutId: String, val startedAt: Long?, val harvested: Map<String, Int>) {
+            var layout: PlotLayout? = null
+        }
+
         var predictTicks: Int = 0
 
         var lastChorusBreaks: List<ChorusCollision.Break> = emptyList()
@@ -983,6 +1063,11 @@ class GreenhouseGrid(
         fun chorusLossChanceByTicksAhead(ticksAhead: Int): Double? = chorusLossChanceByTick?.let { chances ->
             chances.getOrNull(ticksSinceLastScan + maxOf(ticksAhead, 1) - 1) ?: chances.lastOrNull()
         }
+
+        val isSpawnChanceCalculating: Boolean
+            get() = spawnChances == null && spawnChanceCalculation?.isRunning == true
+
+        fun likelySpawnCount(confidence: Double): Int? = spawnChances?.countReachedWith(confidence, ticksSinceLastScan)
     }
 
     override fun toString(): String = layout.displayName()

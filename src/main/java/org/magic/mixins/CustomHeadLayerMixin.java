@@ -38,9 +38,15 @@ public class CustomHeadLayerMixin {
     ) {
         if (state instanceof WrappedEntityRenderState wrapped && wrapped.magicaddons$headOutlineColor() != 0) {
             Identifier texture = info.playerSkin().body().texturePath();
+            //? if >=26.3 {
+            /*return GreenhousePresets.plantAlpha() < OPAQUE
+                    ? RenderTypes.entityTranslucentCull(texture)
+                    : RenderTypes.entityCutout(texture);
+            *///?} else {
             return GreenhousePresets.plantAlpha() < OPAQUE
                     ? RenderTypes.entityTranslucentCullItemTarget(texture)
                     : RenderTypes.entityCutout(texture);
+            //?}
         }
         return original.call(info);
     }
@@ -144,8 +150,12 @@ public class CustomHeadLayerMixin {
                 OverlayTexture.NO_OVERLAY,
                 tintColor,
                 null,
+                //? if >=26.3 {
+                /*outlineColor
+                *///?} else {
                 outlineColor,
                 overlay
+                //?}
         );
     }
 }

@@ -28,6 +28,7 @@ import org.magic.magicaddons.events.world.WorldTickEvent
 import org.magic.magicaddons.features.farming.greenhousePresets.GreenhousePresets
 import org.magic.magicaddons.features.farming.greenhousePresets.GreenhousePresets.baseSetting
 import org.magic.magicaddons.features.farming.greenhousePresets.GreenhouseSpawnLog
+import org.magic.magicaddons.features.farming.greenhousePresets.flows.FlowRunner
 import org.magic.magicaddons.features.farming.greenhousePresets.playerActions.ChorusBreakRule
 import org.magic.magicaddons.features.farming.greenhousePresets.playerActions.GreenhousePlantDischarge
 import org.magic.magicaddons.features.farming.greenhousePresets.playerActions.GreenhouseWatering
@@ -35,6 +36,7 @@ import org.magic.magicaddons.features.farming.greenhousePresets.render.LayoutRen
 import org.magic.magicaddons.Common
 import org.magic.magicaddons.features.farming.greenhousePresets.lookups.BioanalysisAccessory
 import org.magic.magicaddons.features.farming.greenhousePresets.warnings.ChorusCollision
+import org.magic.magicaddons.features.farming.greenhousePresets.warnings.LikelySpawns
 import org.magic.magicaddons.features.farming.greenhousePresets.warnings.PlantWarnings
 import org.magic.magicaddons.util.EntityUtils
 import org.magic.magicaddons.util.ChatUtils
@@ -77,18 +79,27 @@ object GreenhouseData : GridCallbacks {
     var greenhouseGrids = mutableListOf<GreenhouseGrid>()
     var presetGrids = mutableListOf<GreenhouseLayout>()
 
-    fun greenhouseLayoutFor(plot: PlotLayout): GreenhouseLayout? = presetGrids.find { plot in it.plots }
+    fun coopPlanHolding(layout: PlotLayout): CoopPlan? =
+        greenhouseGrids.firstNotNullOfOrNull { grid -> grid.state.coopPlan?.takeIf { it.preset.holds(layout) } }
+
+    fun greenhouseLayoutFor(plot: PlotLayout): GreenhouseLayout? = presetGrids.find { it.holds(plot) } ?: coopPlanHolding(plot)?.preset
+
+    fun presetPlotOf(layout: PlotLayout): PlotLayout? = greenhouseLayoutFor(layout)?.plotOf(layout)
 
     fun resolveAssignedLayoutIds() {
-        val plots = presetGrids.flatMap { it.plots }
+        val layouts = presetGrids.flatMap { preset -> preset.plots.flatMap { plot -> plot.steps.map { it.layout } } }
 
         greenhouseGrids.forEach { grid ->
-            grid.state.assignedLayout = plots.find { it.id == grid.state.assignedLayoutId }
+            val ownPlan = grid.state.ownPlan
+            ownPlan.assignedLayout = layouts.find { it.id == grid.state.assignedLayoutId }
             grid.state.assignedLayoutId = null
+            ownPlan.previousStep?.let { previous -> previous.layout = layouts.find { it.id == previous.layoutId } }
+            if (ownPlan.assignedLayout == null) FlowRunner.clearState(ownPlan)
         }
     }
 
     fun fullPlotName(plot: PlotLayout): String {
+        coopPlanHolding(plot)?.let { return it.name }
         val greenhouse = greenhouseLayoutFor(plot) ?: return plot.displayName()
         return if (greenhouse.plots.size > 1) "${greenhouse.plotTitle(plot)} of ${greenhouse.displayName()}" else greenhouse.displayName()
     }
@@ -190,7 +201,6 @@ object GreenhouseData : GridCallbacks {
                 val gridState = GreenhouseGrid.GridState(
                     lastScanTime = null,
                     needsRescan = true,
-                    assignedLayout = null,
                     scanned = false
                 )
 
@@ -517,10 +527,28 @@ object GreenhouseData : GridCallbacks {
 
     private val REPLANT_NOTICE: Regex = Regex("re-mutated an? ", RegexOption.IGNORE_CASE)
 
+    private const val TIME_WARP_NOTICE: String = "TIME WARP! You have successfully warped time for your Greenhouse!"
+
+    private val TIME_WARP_MS: Long = Duration.ofHours(1).toMillis()
+
     private fun noteHarvest(grid: GreenhouseGrid, x: Int, y: Int, elementId: String) {
         val now = System.currentTimeMillis()
         recentHarvests.removeIf { now - it.at > REPLANT_NOTICE_WINDOW_MS }
         recentHarvests += RecentHarvest(grid, x, y, elementId, now)
+    }
+
+    @EventHandler
+    fun onTimeWarpNotice(event: SystemChatEvent) {
+        if (event.text.trim() != TIME_WARP_NOTICE) return
+        warpGreenhouseTime(TIME_WARP_MS)
+    }
+
+    fun warpGreenhouseTime(ms: Long) {
+        if (!greenhousesInitialized) return
+        miscInfo.nextTickTime = miscInfo.nextTickTime?.minusMillis(ms)
+        greenhouseGrids.forEach { grid -> grid.layout.plants.forEach { it.ageBy(ms) } }
+        checkForGrowthTickUpdate()
+        regenRender()
     }
 
     @EventHandler
@@ -555,7 +583,10 @@ object GreenhouseData : GridCallbacks {
         plant.waterExact = plant.cropDef.needsWater
         plant.waterBestCase = null
 
-        if (attackedSlots.remove(plant.slot.x to plant.slot.y) != null) CoopSync.noteHarvested(grid)
+        if (attackedSlots.remove(plant.slot.x to plant.slot.y) != null) {
+            CoopSync.noteHarvested(grid)
+            FlowRunner.noteHarvested(grid, plant.cropDef)
+        }
     }
 
     override fun wasAttacked(grid: GreenhouseGrid, x: Int, y: Int): Boolean =
@@ -573,6 +604,7 @@ object GreenhouseData : GridCallbacks {
             attackedSlots.remove(it.x to it.y)
             noteHarvest(grid, it.x, it.y, it.elementId)
             CoopSync.noteHarvested(grid)
+            CropRegistry.allCrops.find { crop -> crop.elementId == it.elementId }?.let { crop -> FlowRunner.noteHarvested(grid, crop) }
         }
     }
 
@@ -661,6 +693,10 @@ object GreenhouseData : GridCallbacks {
             ticksSinceLastScan = incoming.state.ticksSinceLastScan
             chorusLossChanceByTick = incoming.state.chorusLossChanceByTick
             chorusRiskCalculation = null
+            spawnChances = incoming.state.spawnChances
+            spawnChanceCalculation = null
+            exitCropSpawnChances = null
+            exitCropSpawnCalculation = null
             uncertainSpawns.clear()
             uncertainSpawns += incoming.state.uncertainSpawns
             this.lastChangedAt = lastChangedAt
@@ -738,11 +774,11 @@ object GreenhouseData : GridCallbacks {
         grid.state.countedSignature = TimesMutatedCounter.countInputsSignatureOf(grid.layout, grid.state.uncertainSpawns)
     }
 
-    private class PendingChorusRisk(val fingerprint: Int?, val changedAt: Long)
+    private class PendingForecasts(val chorusFingerprint: Int?, val spawnFingerprint: Int, val exitCropSpawnFingerprint: Int?, val changedAt: Long)
 
-    private val pendingChorusRisks: MutableMap<GreenhouseGrid, PendingChorusRisk> = mutableMapOf()
+    private val pendingForecasts: MutableMap<GreenhouseGrid, PendingForecasts> = mutableMapOf()
 
-    private const val CHORUS_RISK_QUIET_MS: Long = 5_000
+    private const val FORECAST_QUIET_MS: Long = 5_000
 
     private fun chorusRiskOf(grid: GreenhouseGrid): ChorusCollision.Risk? = ChorusCollision.riskOf(
         grid.layout,
@@ -754,32 +790,94 @@ object GreenhouseData : GridCallbacks {
     private fun noteSettledScan(grid: GreenhouseGrid) {
         if (grid.state.ticksSinceLastScan > 0) grid.state.lastChorusBreaks = emptyList()
         grid.state.ticksSinceLastScan = 0
+        FlowRunner.onScanSettled(grid)
     }
 
     @EventHandler
     fun onGreenhouseChanged(event: GreenhouseChangedEvent) {
         val grid = event.grid
-        val fingerprint = chorusRiskOf(grid)?.fingerprint
-        if (fingerprint != null && fingerprint == grid.state.chorusRiskCalculation?.fingerprint) {
-            pendingChorusRisks.remove(grid)
+        val chorusFingerprint = chorusRiskOf(grid)?.fingerprint
+        val spawnFingerprint = LikelySpawns.simulationOf(grid).fingerprint
+        val exitCropSpawnFingerprint = LikelySpawns.exitCropSimulationOf(grid)?.fingerprint
+        val isChorusCurrent = chorusFingerprint != null && chorusFingerprint == grid.state.chorusRiskCalculation?.fingerprint
+        val isSpawnCurrent = spawnFingerprint == grid.state.spawnChanceCalculation?.fingerprint
+        val isExitCropSpawnCurrent = exitCropSpawnFingerprint == grid.state.exitCropSpawnCalculation?.fingerprint
+        if (isChorusCurrent && isSpawnCurrent && isExitCropSpawnCurrent) {
+            pendingForecasts.remove(grid)
             return
         }
-        if (pendingChorusRisks[grid]?.fingerprint == fingerprint) return
-        pendingChorusRisks[grid] = PendingChorusRisk(fingerprint, System.currentTimeMillis())
+        val pending = pendingForecasts[grid]
+        if (pending != null && pending.chorusFingerprint == chorusFingerprint && pending.spawnFingerprint == spawnFingerprint &&
+            pending.exitCropSpawnFingerprint == exitCropSpawnFingerprint) return
+        pendingForecasts[grid] = PendingForecasts(chorusFingerprint, spawnFingerprint, exitCropSpawnFingerprint, System.currentTimeMillis())
     }
 
-    private fun calculateQuietChorusRisks() {
+    private fun calculateQuietForecasts() {
         val now = System.currentTimeMillis()
-        pendingChorusRisks.filterValues { now - it.changedAt >= CHORUS_RISK_QUIET_MS }.keys.forEach(::calculateChorusRisk)
+        pendingForecasts.filterValues { now - it.changedAt >= FORECAST_QUIET_MS }.keys.forEach(::calculateForecasts)
     }
 
-    fun calculatePendingChorusRisks() {
-        pendingChorusRisks.keys.toList().forEach(::calculateChorusRisk)
+    fun calculatePendingForecasts() {
+        pendingForecasts.keys.toList().forEach(::calculateForecasts)
+    }
+
+    private fun calculateForecasts(grid: GreenhouseGrid) {
+        pendingForecasts.remove(grid)
+        if (greenhouseGrids.none { it === grid }) return
+        calculateChorusRisk(grid)
+        calculateSpawnForecasts(grid)
+    }
+
+    fun calculateSpawnForecasts(grid: GreenhouseGrid) {
+        if (greenhouseGrids.none { it === grid }) return
+        calculateSpawnChances(grid)
+        calculateExitCropSpawnChances(grid)
+    }
+
+    private fun calculateSpawnChances(grid: GreenhouseGrid) {
+        val simulation = LikelySpawns.simulationOf(grid)
+        if (simulation.fingerprint == grid.state.spawnChanceCalculation?.fingerprint) return
+
+        grid.state.spawnChanceCalculation?.cancel()
+        grid.state.spawnChances = null
+        val calculation = LikelySpawns.Calculation(simulation, PlotPrediction.SpawnSimulation::spawnChancesByTick)
+        grid.state.spawnChanceCalculation = calculation
+
+        calculation.chances
+            .thenAccept { chances ->
+                Minecraft.getInstance().execute {
+                    if (chances != null && grid.state.spawnChanceCalculation === calculation) grid.state.spawnChances = chances
+                }
+            }
+            .exceptionally { failure ->
+                Common.LOGGER.warn("Could not work out the likely spawns for ${grid.layout.displayName()}", failure)
+                null
+            }
+    }
+
+    private fun calculateExitCropSpawnChances(grid: GreenhouseGrid) {
+        val simulation = LikelySpawns.exitCropSimulationOf(grid)
+        if (simulation?.fingerprint == grid.state.exitCropSpawnCalculation?.fingerprint) return
+
+        grid.state.exitCropSpawnCalculation?.cancel()
+        grid.state.exitCropSpawnChances = null
+        val calculation = simulation?.let { LikelySpawns.Calculation(it, PlotPrediction.SpawnSimulation::spawnChancesByTickOfCrop) }
+        grid.state.exitCropSpawnCalculation = calculation
+        calculation ?: return
+
+        calculation.chances
+            .thenAccept { chancesByCrop ->
+                Minecraft.getInstance().execute {
+                    if (chancesByCrop != null && grid.state.exitCropSpawnCalculation === calculation) grid.state.exitCropSpawnChances = chancesByCrop
+                }
+            }
+            .exceptionally { failure ->
+                Common.LOGGER.warn("Could not work out the likely exit crop spawns for ${grid.layout.displayName()}", failure)
+                null
+            }
     }
 
     private fun calculateChorusRisk(grid: GreenhouseGrid) {
-        pendingChorusRisks.remove(grid)
-        if (greenhouseGrids.none { it === grid }) return
         val risk = chorusRiskOf(grid)
         if (risk != null && risk.fingerprint == grid.state.chorusRiskCalculation?.fingerprint) return
 
@@ -970,8 +1068,9 @@ object GreenhouseData : GridCallbacks {
         updateTickTimeAfterJoin()
         checkForTickTimeUpdate()
         PlantWarnings.onTick()
+        saveIfIdle()
         CoopSync.onTick()
-        calculateQuietChorusRisks()
+        calculateQuietForecasts()
 
         if (!SBLocation.OwnGarden.inside()) return
 
@@ -1022,11 +1121,32 @@ object GreenhouseData : GridCallbacks {
     private fun leaveActiveProfile() {
         scoreboardLines = emptyList()
         pestDebuffActive = false
-        GreenhouseSpawnLog.onGameClosing()
+        GreenhouseSpawnLog.onDisconnect()
         saveForThisNetwork()
     }
 
+    private const val IDLE_BEFORE_SAVE_MS: Long = 2_000
+
+    private var unsavedSince: Long? = null
+
+    fun noteUnsavedChange() {
+        unsavedSince = System.currentTimeMillis()
+    }
+
+    private fun saveIfIdle() {
+        val since = unsavedSince ?: return
+        if (System.currentTimeMillis() - since < IDLE_BEFORE_SAVE_MS) return
+        saveIfChanged()
+    }
+
+    fun saveIfChanged() {
+        if (unsavedSince == null) return
+        saveForThisNetwork()
+    }
+
+    @Synchronized
     fun saveForThisNetwork() {
+        unsavedSince = null
         PresetStorage.savePresets()
         if (!GreenhouseProfiles.holdsAlphaData) GreenhouseProfiles.saveGreenhouseData()
     }
@@ -1095,13 +1215,16 @@ object GreenhouseData : GridCallbacks {
     }
 
     fun unplanGreenhouse(grid: GreenhouseGrid): Boolean {
-        if (grid.state.assignedLayout == null) {
+        val ownPlan = grid.state.ownPlan
+        if (ownPlan.assignedLayout == null) {
             ChatUtils.sendWithPrefix("No planner running on ${grid.layout.displayName()}.")
             return false
         }
 
-        grid.state.assignedLayout = null
-        grid.state.buildAnnounced = false
+        ownPlan.assignedLayout = null
+        ownPlan.buildAnnounced = false
+        FlowRunner.clearState(ownPlan)
+        noteUnsavedChange()
 
         regenRender()
 
@@ -1156,6 +1279,7 @@ object GreenhouseData : GridCallbacks {
                 if (GreenhousePresets.isHarvestable(removed.plant)) {
                     noteHarvest(grid, removed.plant.slot.x, removed.plant.slot.y, removed.plant.elementId)
                     CoopSync.noteHarvested(grid)
+                    FlowRunner.noteHarvested(grid, removed.plant.cropDef)
                 }
             }
         }
@@ -1455,9 +1579,20 @@ object GreenhouseData : GridCallbacks {
         scannedGrid()?.let { grid -> plantAtStand(stand, grid) }
 
     fun isPlannedIngredient(plant: Plant): Boolean {
-        val planned = scannedGrid()?.plannedPlantAt(plant.slot.x, plant.slot.y) ?: return false
+        val grid = scannedGrid() ?: return false
+        val planned = grid.plannedPlantAt(plant.slot.x, plant.slot.y) ?: return false
+        if (plant.cropDef.isMutation && !plant.placed && FlowRunner.harvestsSpawnedIngredients(grid)) return false
 
         return planned.slot.mark == LayoutSlot.Marking.Ingredient && planned.acceptsCrop(plant.cropDef)
+    }
+
+    fun isInTheWayOfPlan(plant: Plant): Boolean {
+        val grid = scannedGrid() ?: return false
+        if (grid.state.assignedLayout == null) return false
+        if (FlowRunner.isMarkedForClear(grid, plant)) return true
+
+        val planned = grid.plannedPlantAt(plant.slot.x, plant.slot.y) ?: return true
+        return planned.slot.x != plant.slot.x || planned.slot.y != plant.slot.y || !planned.acceptsCrop(plant.cropDef)
     }
 
     private fun scannedGrid(): GreenhouseGrid? = getCurrentGrid()?.takeIf { it.isScanned() }
